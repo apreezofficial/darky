@@ -199,7 +199,7 @@ final class Vault
     }
 
     /**
-     * Inspects a PNG without requiring a key, optionally decrypting if $binaryKey is provided.
+     * Inspects an image without requiring a key, optionally decrypting with $binaryKey or $password.
      *
      * @return array{
      *     path: string,
@@ -213,23 +213,25 @@ final class Vault
      *     decryptError: ?string
      * }
      */
-    public function inspect(string $pngPath, ?string $binaryKey = null): array
+    public function inspect(string $imagePath, ?string $binaryKey = null, ?string $password = null): array
     {
-        $carrier = Steganography::open($pngPath);
+        $carrier = Steganography::open($imagePath);
         $hasPayload = $carrier->hasPayload();
         $decrypted = null;
         $page = null;
         $decryptError = null;
 
-        if ($binaryKey !== null && $hasPayload) {
+        if ($hasPayload && ($binaryKey !== null || ($password !== null && $password !== ''))) {
             try {
-                $decrypted = $carrier->decrypt($binaryKey);
+                $decrypted = $binaryKey !== null
+                    ? $carrier->decrypt($binaryKey)
+                    : $carrier->decryptWithPassword((string) $password);
                 $decoded = json_decode($decrypted, true);
                 if (is_array($decoded) && isset($decoded['slug'], $decoded['body']) && ($decoded['kind'] ?? 'page') === 'page') {
                     $page = Page::fromPayloadArray(
                         data: $decoded,
-                        assetName: basename($pngPath),
-                        assetPath: $pngPath,
+                        assetName: basename($imagePath),
+                        assetPath: $imagePath,
                         width: $carrier->width(),
                         height: $carrier->height(),
                         capacityBytes: $carrier->capacity(),
@@ -242,8 +244,8 @@ final class Vault
         }
 
         return [
-            'path' => $pngPath,
-            'fileSize' => (int) (@filesize($pngPath) ?: 0),
+            'path' => $imagePath,
+            'fileSize' => (int) (@filesize($imagePath) ?: 0),
             'width' => $carrier->width(),
             'height' => $carrier->height(),
             'capacity' => $carrier->capacity(),
@@ -254,14 +256,21 @@ final class Vault
         ];
     }
 
-    public function unpack(string $pngPath, string $binaryKey): Page
+    public function unpack(string $pngPath, ?string $binaryKey = null, ?string $password = null): Page
     {
         $carrier = Steganography::open($pngPath);
         if (!$carrier->hasPayload()) {
             throw new \RuntimeException("No PLW1 steganographic payload found in {$pngPath}.");
         }
 
-        $plaintext = $carrier->decrypt($binaryKey);
+        if ($binaryKey !== null) {
+            $plaintext = $carrier->decrypt($binaryKey);
+        } elseif ($password !== null && $password !== '') {
+            $plaintext = $carrier->decryptWithPassword($password);
+        } else {
+            throw new \InvalidArgumentException('A binary key or password is required to unpack.');
+        }
+
         $decoded = json_decode($plaintext, true);
         if (!is_array($decoded) || !isset($decoded['body'])) {
             throw new \RuntimeException("Decrypted payload in {$pngPath} is not a valid Darky page envelope.");
@@ -368,8 +377,9 @@ final class Vault
         array $payload,
         string $binaryKey,
         string $dest,
-        ?string $carrierPngPath,
+        ?string $carrierImagePath,
         string $style,
+        bool $fitCarrier = true,
     ): array {
         $json = json_encode(
             $payload,
@@ -377,12 +387,14 @@ final class Vault
         );
         $payloadBytes = strlen($json);
 
-        if ($carrierPngPath !== null) {
-            $carrier = Steganography::open($carrierPngPath);
-            $capacity = $carrier->capacity();
-            if ($payloadBytes > $capacity) {
+        if ($carrierImagePath !== null) {
+            $carrier = Steganography::open($carrierImagePath);
+            if ($fitCarrier) {
+                $carrier->fitCapacity($payloadBytes);
+            } elseif ($payloadBytes > $carrier->capacity()) {
+                $capacity = $carrier->capacity();
                 throw new \LengthException(
-                    "Carrier PNG capacity ({$capacity} bytes) is smaller than payload ({$payloadBytes} bytes)."
+                    "Carrier image capacity ({$capacity} bytes) is smaller than payload ({$payloadBytes} bytes)."
                 );
             }
         } else {

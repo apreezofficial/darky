@@ -171,8 +171,9 @@ final class PixelQuery
         PixelModel $model,
         string $style = 'obsidian',
         bool $opaque = false,
-        ?string $carrierPngPath = null,
+        ?string $carrierImagePath = null,
         ?string $filename = null,
+        bool $fitCarrier = true,
     ): PixelModel {
         $payload = $model->toArray();
         $payload['_collection'] = ($this->modelClass)::collection();
@@ -184,12 +185,14 @@ final class PixelQuery
         );
         $payloadBytes = strlen($json);
 
-        if ($carrierPngPath !== null) {
-            $carrier = Steganography::open($carrierPngPath);
-            $capacity = $carrier->capacity();
-            if ($payloadBytes > $capacity) {
+        if ($carrierImagePath !== null) {
+            $carrier = Steganography::open($carrierImagePath);
+            if ($fitCarrier) {
+                $carrier->fitCapacity($payloadBytes);
+            } elseif ($payloadBytes > $carrier->capacity()) {
+                $capacity = $carrier->capacity();
                 throw new \LengthException(
-                    "Carrier PNG capacity ({$capacity} bytes) is smaller than payload ({$payloadBytes} bytes)."
+                    "Carrier image capacity ({$capacity} bytes) is smaller than payload ({$payloadBytes} bytes)."
                 );
             }
         } else {
