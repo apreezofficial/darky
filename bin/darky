@@ -1,0 +1,620 @@
+#!/usr/bin/env php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/../vendor/autoload.php';
+
+use Darky\CarrierGenerator;
+use Darky\Config;
+use Darky\Models\Listing;
+use Darky\Models\Notice;
+use Darky\Models\Page;
+use Darky\Models\SiteIdentity;
+use Darky\Vault;
+use Pillow\Crypto;
+
+$rootDir = dirname(__DIR__);
+$args = array_slice($argv, 1);
+$command = $args[0] ?? 'help';
+$rest = array_slice($args, 1);
+
+[$positionals, $flags] = parseCliArgs($rest);
+
+try {
+    $exitCode = match ($command) {
+        'setup' => cmdSetup($rootDir, $flags),
+        'keygen' => cmdKeygen($rootDir, $flags),
+        'pack' => cmdPack($rootDir, $positionals, $flags),
+        'build', 'db:seed' => cmdBuild($rootDir, $flags),
+        'db:status' => cmdDbStatus($rootDir, $flags),
+        'make:model' => cmdMakeModel($rootDir, $positionals),
+        'inspect' => cmdInspect($rootDir, $positionals, $flags),
+        'unpack' => cmdUnpack($rootDir, $positionals, $flags),
+        'list' => cmdList($rootDir, $flags),
+        'drops' => cmdDrops($rootDir, $flags),
+        'help', '--help', '-h' => cmdHelp(),
+        default => cmdUnknown($command),
+    };
+    exit($exitCode);
+} catch (\Throwable $e) {
+    fwrite(STDERR, "Error: " . $e->getMessage() . "\n");
+    exit(1);
+}
+
+/** @return array{0: list<string>, 1: array<string, string|bool>} */
+function parseCliArgs(array $args): array
+{
+    $positionals = [];
+    $flags = [];
+
+    foreach ($args as $arg) {
+        if (str_starts_with($arg, '--')) {
+            $body = substr($arg, 2);
+            $eq = strpos($body, '=');
+            if ($eq === false) {
+                $flags[$body] = true;
+            } else {
+                $flags[substr($body, 0, $eq)] = substr($body, $eq + 1);
+            }
+        } else {
+            $positionals[] = $arg;
+        }
+    }
+
+    return [$positionals, $flags];
+}
+
+function resolveBinaryKey(Config $config, array $flags, bool $required = true): ?string
+{
+    $hex = '';
+    if (isset($flags['key']) && is_string($flags['key'])) {
+        $hex = trim($flags['key']);
+    } elseif ($config->hasServerKey()) {
+        $hex = $config->keyHex;
+    }
+
+    if ($hex === '') {
+        if ($required) {
+            throw new \RuntimeException('No key configured. Set DARKY_KEY in .env, pass --key=<hex>, or run `php bin/darky setup`.');
+        }
+        return null;
+    }
+
+    return Crypto::keyFromHex($hex);
+}
+
+function writeEnvKey(string $rootDir, string $hexKey): void
+{
+    $envPath = $rootDir . '/.env';
+    if (!is_file($envPath)) {
+        $examplePath = $rootDir . '/.env.example';
+        $template = is_file($examplePath)
+            ? (string) file_get_contents($examplePath)
+            : "DARKY_SITE_NAME=\"DARKY // ONION NODE\"\nDARKY_KEY=\nDARKY_GATE=false\nDARKY_VAULT_DIR=vault\n";
+        file_put_contents($envPath, $template);
+    }
+
+    $content = (string) file_get_contents($envPath);
+    if (preg_match('/^DARKY_KEY=.*$/m', $content) === 1) {
+        $updated = preg_replace('/^DARKY_KEY=.*$/m', 'DARKY_KEY=' . $hexKey, $content);
+    } else {
+        $updated = rtrim($content, "\r\n") . "\nDARKY_KEY=" . $hexKey . "\n";
+    }
+    file_put_contents($envPath, $updated);
+}
+
+function cmdKeygen(string $rootDir, array $flags): int
+{
+    $hex = Crypto::keyToHex(Crypto::generateKey());
+    if (!empty($flags['write'])) {
+        writeEnvKey($rootDir, $hex);
+        echo "Generated new DARKY_KEY and wrote it to .env\n";
+    }
+    echo $hex . "\n";
+    return 0;
+}
+
+function cmdSetup(string $rootDir, array $flags): int
+{
+    $envPath = $rootDir . '/.env';
+    if (!is_file($envPath) && is_file($rootDir . '/.env.example')) {
+        copy($rootDir . '/.env.example', $envPath);
+        echo "Created .env from .env.example\n";
+    }
+
+    $config = Config::load($rootDir);
+    if (!$config->hasServerKey() || !empty($flags['force'])) {
+        $hex = Crypto::keyToHex(Crypto::generateKey());
+        writeEnvKey($rootDir, $hex);
+        echo "Generated fresh DARKY_KEY in .env: {$hex}\n";
+        $config = Config::load($rootDir);
+    } else {
+        echo "Using existing DARKY_KEY from .env\n";
+    }
+
+    return cmdBuild($rootDir, $flags, $config);
+}
+
+function cmdPack(string $rootDir, array $positionals, array $flags): int
+{
+    if (!isset($positionals[0])) {
+        throw new \InvalidArgumentException('Usage: php bin/darky pack <draft.md|draft.json> [--out=path.png] [--carrier=base.png] [--style=obsidian] [--opaque] [--key=hex]');
+    }
+
+    $config = Config::load($rootDir);
+    $key = resolveBinaryKey($config, $flags, true);
+    assert($key !== null);
+
+    $draftPath = resolvePath($rootDir, $positionals[0]);
+    $carrierPath = isset($flags['carrier']) && is_string($flags['carrier'])
+        ? resolvePath($rootDir, $flags['carrier'])
+        : null;
+    $outPath = isset($flags['out']) && is_string($flags['out'])
+        ? resolvePath($rootDir, $flags['out'])
+        : null;
+    $style = isset($flags['style']) && is_string($flags['style'])
+        ? $flags['style']
+        : 'obsidian';
+    $opaque = !empty($flags['opaque']);
+
+    $vault = new Vault($config->vaultDir);
+
+    if (basename($draftPath) === 'identity.json') {
+        $identity = SiteIdentity::fromJsonFile($draftPath);
+        $res = $vault->packIdentity($identity, $key, $carrierPath, $style);
+        echo sprintf(
+            "Packed identity (PGP/canary/mirrors) -> %s (%dx%d px, %d / %d bytes)\n",
+            $res['path'],
+            $res['width'],
+            $res['height'],
+            $res['payloadBytes'],
+            $res['capacity']
+        );
+        return 0;
+    }
+
+    $page = Page::fromDraftFile($draftPath);
+    $res = $vault->packPage($page, $key, $carrierPath, $style, $outPath, $opaque);
+
+    echo sprintf(
+        "Packed '%s' -> %s (%dx%d px, %d / %d bytes)\n",
+        $page->slug,
+        $res['path'],
+        $res['width'],
+        $res['height'],
+        $res['payloadBytes'],
+        $res['capacity']
+    );
+    return 0;
+}
+
+function cmdBuild(string $rootDir, array $flags, ?Config $config = null): int
+{
+    $config ??= Config::load($rootDir);
+    $key = resolveBinaryKey($config, $flags, true);
+    assert($key !== null);
+
+    $draftsDir = isset($flags['dir']) && is_string($flags['dir'])
+        ? resolvePath($rootDir, $flags['dir'])
+        : $rootDir . '/drafts';
+
+    if (!is_dir($draftsDir)) {
+        throw new \RuntimeException("Drafts directory not found: {$draftsDir}");
+    }
+
+    $vault = new Vault($config->vaultDir);
+    $db = $vault->db($key);
+    $opaque = !empty($flags['opaque']);
+    $defaultStyle = isset($flags['style']) && is_string($flags['style']) ? $flags['style'] : null;
+    $styles = CarrierGenerator::STYLES;
+
+    $identityFile = $draftsDir . '/identity.json';
+    if (is_file($identityFile)) {
+        $identity = SiteIdentity::fromJsonFile($identityFile);
+        $idRes = $vault->packIdentity($identity, $key, style: 'matrix');
+        echo sprintf(
+            "[id]       %-20s -> %s (%dx%d, %d/%d B)\n",
+            'identity',
+            basename($idRes['path']),
+            $idRes['width'],
+            $idRes['height'],
+            $idRes['payloadBytes'],
+            $idRes['capacity']
+        );
+    }
+
+    // Seed listings collection
+    $listingsFile = $draftsDir . '/listings.json';
+    if (is_file($listingsFile)) {
+        $rows = json_decode((string) file_get_contents($listingsFile), true, 512, JSON_THROW_ON_ERROR);
+        if (is_array($rows)) {
+            foreach ($rows as $i => $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $listing = Listing::fromArray($row);
+                $saved = $db->listings()->save($listing, $defaultStyle ?? $styles[$i % count($styles)], $opaque);
+                echo sprintf(
+                    "[listing]  %-20s -> listings/%s (%dx%d, %d/%d B)\n",
+                    $saved->id,
+                    $saved->pixelMeta?->assetName ?? '',
+                    $saved->pixelMeta?->width ?? 0,
+                    $saved->pixelMeta?->height ?? 0,
+                    $saved->pixelMeta?->payloadBytes ?? 0,
+                    $saved->pixelMeta?->capacityBytes ?? 0
+                );
+            }
+        }
+    }
+
+    // Seed notices collection
+    $noticesFile = $draftsDir . '/notices.json';
+    if (is_file($noticesFile)) {
+        $rows = json_decode((string) file_get_contents($noticesFile), true, 512, JSON_THROW_ON_ERROR);
+        if (is_array($rows)) {
+            foreach ($rows as $i => $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $notice = Notice::fromArray($row);
+                $saved = $db->notices()->save($notice, $defaultStyle ?? $styles[$i % count($styles)], $opaque);
+                echo sprintf(
+                    "[notice]   %-20s -> notices/%s (%dx%d, %d/%d B)\n",
+                    $saved->id,
+                    $saved->pixelMeta?->assetName ?? '',
+                    $saved->pixelMeta?->width ?? 0,
+                    $saved->pixelMeta?->height ?? 0,
+                    $saved->pixelMeta?->payloadBytes ?? 0,
+                    $saved->pixelMeta?->capacityBytes ?? 0
+                );
+            }
+        }
+    }
+
+    // Seed pages collection
+    $files = array_merge(
+        glob($draftsDir . '/*.md') ?: [],
+        array_values(array_filter(
+            glob($draftsDir . '/*.json') ?: [],
+            static fn (string $f): bool => !in_array(basename($f), ['identity.json', 'listings.json', 'notices.json'], true)
+        ))
+    );
+    sort($files, SORT_STRING);
+
+    foreach ($files as $idx => $file) {
+        $page = Page::fromDraftFile($file);
+        $style = $defaultStyle ?? $styles[$idx % count($styles)];
+        $res = $vault->packPage($page, $key, style: $style, opaque: $opaque);
+        echo sprintf(
+            "[page %d/%d] %-20s -> pages/%s (%dx%d, %d/%d B, style=%s)\n",
+            $idx + 1,
+            count($files),
+            $page->slug,
+            basename($res['path']),
+            $res['width'],
+            $res['height'],
+            $res['payloadBytes'],
+            $res['capacity'],
+            $style
+        );
+    }
+
+    if ($vault->listDropPngPaths() === []) {
+        $seeded = $vault->packDrop(
+            handle: 'sysop',
+            subject: 'Node initialized — pixel dead-drop active',
+            message: 'All submissions to this board are encrypted with XChaCha20-Poly1305 and embedded straight into lossless PNG pixels inside vault/drops/.',
+            isPrivate: false,
+            binaryKey: $key,
+            style: 'matrix',
+        );
+        echo sprintf(
+            "[drop]     seeded initial post  -> drops/%s (%dx%d, %d/%d B)\n",
+            basename($seeded['path']),
+            $seeded['width'],
+            $seeded['height'],
+            $seeded['payloadBytes'],
+            $seeded['capacity']
+        );
+    }
+
+    return 0;
+}
+
+function cmdDbStatus(string $rootDir, array $flags): int
+{
+    $config = Config::load($rootDir);
+    $key = resolveBinaryKey($config, $flags, true);
+    assert($key !== null);
+
+    $db = (new Vault($config->vaultDir))->db($key);
+    $stats = $db->stats();
+
+    echo "Pixel Database Vault: {$config->vaultDir}\n";
+    echo str_repeat('-', 64) . "\n";
+    echo sprintf("%-14s %8s %8s %14s %14s\n", 'COLLECTION', 'PNGS', 'RECORDS', 'PAYLOAD (B)', 'CAPACITY (B)');
+    foreach ($stats as $name => $row) {
+        echo sprintf(
+            "%-14s %8d %8d %14s %14s\n",
+            $name,
+            $row['files'],
+            $row['records'],
+            number_format($row['payloadBytes']),
+            number_format($row['capacityBytes'])
+        );
+    }
+    return 0;
+}
+
+function cmdMakeModel(string $rootDir, array $positionals): int
+{
+    if (!isset($positionals[0])) {
+        throw new \InvalidArgumentException('Usage: php bin/darky make:model <ModelName>');
+    }
+
+    $rawName = preg_replace('/[^a-zA-Z0-9]/', '', $positionals[0]) ?? '';
+    $className = ucfirst($rawName);
+    if ($className === '') {
+        throw new \InvalidArgumentException('Invalid model name.');
+    }
+
+    $collection = strtolower(preg_replace('/(?<!^)[A-Z]/', '_$0', $className) ?? $className) . 's';
+    $dest = $rootDir . '/src/Models/' . $className . '.php';
+    if (is_file($dest)) {
+        throw new \RuntimeException("Model already exists: {$dest}");
+    }
+
+    $template = <<<PHP
+<?php
+declare(strict_types=1);
+
+namespace Darky\Models;
+
+use Darky\Database\PixelModel;
+
+final class {$className} extends PixelModel
+{
+    public function __construct(
+        public readonly string \$id,
+        public readonly string \$title,
+        public readonly string \$body,
+        public readonly string \$createdAt = '',
+    ) {}
+
+    public static function collection(): string
+    {
+        return '{$collection}';
+    }
+
+    public function recordId(): string
+    {
+        return \$this->id;
+    }
+
+    /** @return array<string, mixed> */
+    public function toArray(): array
+    {
+        return [
+            'kind' => '{$collection}',
+            'id' => \$this->id,
+            'title' => \$this->title,
+            'body' => \$this->body,
+            'created_at' => \$this->createdAt,
+        ];
+    }
+
+    public static function fromArray(array \$data): static
+    {
+        return new self(
+            id: self::sanitizeId((string) (\$data['id'] ?? \$data['title'] ?? '{$collection}')),
+            title: trim((string) (\$data['title'] ?? 'Untitled')),
+            body: trim((string) (\$data['body'] ?? '')),
+            createdAt: trim((string) (\$data['created_at'] ?? gmdate('Y-m-d\TH:i:s\Z'))),
+        );
+    }
+}
+
+PHP;
+
+    file_put_contents($dest, $template);
+    echo "Created PixelModel {$className} -> {$dest} (collection: '{$collection}')\n";
+    return 0;
+}
+
+function cmdInspect(string $rootDir, array $positionals, array $flags): int
+{
+    if (!isset($positionals[0])) {
+        throw new \InvalidArgumentException('Usage: php bin/darky inspect <file.png> [--key=hex]');
+    }
+
+    $config = Config::load($rootDir);
+    $key = resolveBinaryKey($config, $flags, false);
+    $pngPath = resolvePath($rootDir, $positionals[0]);
+
+    $vault = new Vault($config->vaultDir);
+    $info = $vault->inspect($pngPath, $key);
+
+    echo "File:       {$info['path']}\n";
+    echo "Size:       {$info['fileSize']} bytes\n";
+    echo "Dimensions: {$info['width']}x{$info['height']} px\n";
+    echo "Capacity:   {$info['capacity']} bytes\n";
+    echo "Payload:    " . ($info['hasPayload'] ? 'PLW1 detected' : 'none') . "\n";
+
+    if ($info['decryptError'] !== null) {
+        echo "Decrypt:    FAILED ({$info['decryptError']})\n";
+        return 1;
+    }
+    if ($info['page'] !== null) {
+        $p = $info['page'];
+        echo "Kind:       page\n";
+        echo "Slug:       {$p->slug}\n";
+        echo "Title:      {$p->title}\n";
+        echo "Order:      {$p->order}\n";
+        echo "Tags:       " . implode(', ', $p->tags) . "\n";
+        echo "Used:       {$p->payloadBytes} / {$p->capacityBytes} bytes\n";
+    } elseif ($info['decrypted'] !== null) {
+        echo "Plaintext:\n{$info['decrypted']}\n";
+    }
+
+    return 0;
+}
+
+function cmdUnpack(string $rootDir, array $positionals, array $flags): int
+{
+    if (!isset($positionals[0])) {
+        throw new \InvalidArgumentException('Usage: php bin/darky unpack <file.png> [--key=hex] [--out=file.md]');
+    }
+
+    $config = Config::load($rootDir);
+    $key = resolveBinaryKey($config, $flags, true);
+    assert($key !== null);
+
+    $pngPath = resolvePath($rootDir, $positionals[0]);
+    $vault = new Vault($config->vaultDir);
+    $page = $vault->unpack($pngPath, $key);
+
+    $output = "---\n"
+        . "slug: {$page->slug}\n"
+        . "title: {$page->title}\n"
+        . "summary: {$page->summary}\n"
+        . "order: {$page->order}\n"
+        . "published_at: {$page->publishedAt}\n"
+        . "tags: " . implode(', ', $page->tags) . "\n"
+        . "---\n\n"
+        . $page->body . "\n";
+
+    if (isset($flags['out']) && is_string($flags['out'])) {
+        $outPath = resolvePath($rootDir, $flags['out']);
+        file_put_contents($outPath, $output);
+        echo "Unpacked '{$page->slug}' to {$outPath}\n";
+    } else {
+        echo $output;
+    }
+
+    return 0;
+}
+
+function cmdList(string $rootDir, array $flags): int
+{
+    $config = Config::load($rootDir);
+    $key = resolveBinaryKey($config, $flags, false);
+    $vault = new Vault($config->vaultDir);
+    $pngs = $vault->listPngPaths();
+
+    if ($pngs === [] && !is_file($vault->identityPath())) {
+        echo "No PNG files found in {$config->vaultDir}\n";
+        return 0;
+    }
+
+    if ($key === null) {
+        echo "Vault PNGs (no key provided; listing encrypted carrier files only):\n";
+        foreach ($pngs as $path) {
+            $info = $vault->inspect($path);
+            echo sprintf(
+                "- %-28s %dx%d px  cap=%d B  plw1=%s\n",
+                basename($path),
+                $info['width'],
+                $info['height'],
+                $info['capacity'],
+                $info['hasPayload'] ? 'yes' : 'no'
+            );
+        }
+        return 0;
+    }
+
+    $identity = $vault->loadIdentity($key);
+    if ($identity !== null) {
+        echo "Identity carrier: vault/identity.png ({$identity->width}x{$identity->height}, {$identity->payloadBytes}/{$identity->capacityBytes} B, canary={$identity->canaryDate})\n";
+    }
+
+    $pages = $vault->loadAll($key);
+    echo sprintf("Decrypted %d page(s):\n", count($pages));
+    foreach ($pages as $p) {
+        echo sprintf(
+            "- [%02d] %-18s %-34s (%s, %dx%d, %d/%d B)\n",
+            $p->order,
+            $p->slug,
+            $p->title,
+            $p->assetName,
+            $p->width,
+            $p->height,
+            $p->payloadBytes,
+            $p->capacityBytes
+        );
+    }
+
+    $listings = $vault->loadListings($key);
+    $notices = $vault->loadNotices($key);
+    echo sprintf("Other collections: %d listing(s), %d notice(s), %d drop carrier(s)\n", count($listings), count($notices), count($vault->listDropPngPaths()));
+    return 0;
+}
+
+function cmdDrops(string $rootDir, array $flags): int
+{
+    $config = Config::load($rootDir);
+    $key = resolveBinaryKey($config, $flags, true);
+    assert($key !== null);
+
+    $vault = new Vault($config->vaultDir);
+    $drops = $vault->loadDrops($key, includePrivate: true);
+
+    if ($drops === []) {
+        echo "No drops found in {$vault->dropsDir()}\n";
+        return 0;
+    }
+
+    echo sprintf("Decrypted %d drop(s) (including private operator drops):\n\n", count($drops));
+    foreach ($drops as $d) {
+        $vis = $d->isPrivate ? 'PRIVATE' : 'BOARD';
+        echo "[{$vis}] {$d->id} | {$d->createdAt} | @{$d->handle}\n";
+        echo "Subject: {$d->subject}\n";
+        echo "Carrier: {$d->assetName} ({$d->width}x{$d->height}, {$d->payloadBytes}/{$d->capacityBytes} B)\n";
+        echo $d->message . "\n";
+        echo str_repeat('-', 60) . "\n";
+    }
+    return 0;
+}
+
+function cmdHelp(): int
+{
+    echo <<<TXT
+darky — dark web starter template & pixel database CLI (powered by pillow-php)
+
+Usage:
+  php bin/darky <command> [options]
+
+Commands:
+  setup                          Create .env, generate DARKY_KEY, and seed all pixel collections
+  keygen [--write]               Generate a 64-char hex XChaCha20-Poly1305 key
+  pack <draft> [options]         Encrypt and embed a .md, .json, or identity.json draft into a PNG
+       --out=<path.png>          Custom output PNG path (defaults to vault/pages/<order>-<slug>.png)
+       --carrier=<base.png>      Embed into an existing lossless PNG instead of generating one
+       --style=<name>            Generated carrier style: obsidian, nebula, horizon, matrix
+       --opaque                  Use anonymized hash filename (node-<hash>.png)
+       --key=<hex>               Override DARKY_KEY from .env
+  build / db:seed [opts]         Pack identity.json, listings.json, notices.json, and drafts/*.md
+  db:status                      Show PNG counts, payload bytes, and capacity per collection
+  make:model <ModelName>         Scaffold a new PixelModel class in src/Models/
+  inspect <file.png> [--key=...] Inspect PNG dimensions, capacity, PLW1 header, and optional decryption
+  unpack <file.png> [--out=...]  Decrypt a carrier PNG back to Markdown with frontmatter
+  list [--key=...]               List decrypted pages, identity carrier, and collection counts
+  drops [--key=...]              Decrypt all dead-drops & BBS posts (including private drops)
+
+TXT;
+    return 0;
+}
+
+function cmdUnknown(string $command): int
+{
+    fwrite(STDERR, "Unknown command: {$command}\n\n");
+    cmdHelp();
+    return 1;
+}
+
+function resolvePath(string $rootDir, string $path): string
+{
+    if (str_starts_with($path, '/')) {
+        return $path;
+    }
+    return $rootDir . '/' . ltrim($path, './');
+}
