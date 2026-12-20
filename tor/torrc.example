@@ -1,0 +1,8 @@
+# Example Tor v3 Hidden Service configuration for darky
+# Add these lines to your torrc (e.g., /etc/tor/torrc or Homebrew torrc)
+# and run PHP strictly bound to loopback:
+#   php -S 127.0.0.1:8080 -t public public/router.php
+
+HiddenServiceDir /var/lib/tor/darky_service/
+HiddenServiceVersion 3
+HiddenServicePort 80 127.0.0.1:8080

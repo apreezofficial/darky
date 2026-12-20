@@ -1,0 +1,35 @@
+[
+  {
+    "id": "pixel-wiki-node",
+    "title": "PixelWiki Hidden Archive",
+    "category": "resource",
+    "onion_url": "pixelwiki3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion",
+    "summary": "Zero-JS static knowledge base encoded inside lossless PNG carriers.",
+    "pgp_fingerprint": "91A4 B220 4410 CAFE 2026",
+    "status": "VERIFIED",
+    "featured": true,
+    "created_at": "2026-12-19"
+  },
+  {
+    "id": "onion-relay-index",
+    "title": "Relay & Bridge Directory",
+    "category": "infrastructure",
+    "onion_url": "relayindexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion",
+    "summary": "Community-curated Tor v3 mirror monitor and bridge status feed.",
+    "pgp_fingerprint": "77CC 19E0 8821 BEEF 2026",
+    "status": "ONLINE",
+    "featured": false,
+    "created_at": "2026-12-19"
+  },
+  {
+    "id": "dead-drop-exchange",
+    "title": "PGP Dead-Drop Relay",
+    "category": "comms",
+    "onion_url": "deaddropexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion",
+    "summary": "Stateless asynchronous dropbox for journalists and security researchers.",
+    "pgp_fingerprint": "3F12 9001 AABB 4433 2026",
+    "status": "ONLINE",
+    "featured": true,
+    "created_at": "2026-12-19"
+  }
+]

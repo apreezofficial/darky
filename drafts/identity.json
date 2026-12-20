@@ -1,0 +1,22 @@
+{
+  "onion_address": "darkyv3starterxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion",
+  "pgp_fingerprint": "4A9C 7F21 0000 DEAD BEEF 2026 CAFE 8812 9B3E 1044",
+  "pgp_public_key": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nComment: Replace with your real armored PGP public key before deploying.\n\nmQINBFxDarkyStarterTemplatePlaceholderKey0000000000000000000000000\n0000000000000000000000000000000000000000000000000000000000000000\n=DEMO\n-----END PGP PUBLIC KEY BLOCK-----",
+  "canary_date": "2026-12-19",
+  "canary_statement": "As of 2026-12-19, this hidden service has received zero warrants, subpoenas, gag orders, or third-party key seizures. Replace this statement and sign it with your operator PGP key.",
+  "notice": "All identity metadata (PGP key, canary statement, and mirror list) is encrypted inside vault/identity.png pixels.",
+  "mirrors": [
+    {
+      "label": "PRIMARY-01",
+      "onion": "darkyv3starterxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion",
+      "status": "PRIMARY",
+      "note": "Main Tor v3 hidden service node"
+    },
+    {
+      "label": "BACKUP-02",
+      "onion": "darkymirror2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion",
+      "status": "STANDBY",
+      "note": "Cold standby mirror — verify PGP signature before use"
+    }
+  ]
+}

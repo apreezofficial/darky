@@ -1,0 +1,20 @@
+[
+  {
+    "id": "node-launch",
+    "title": "Pixel Database Collections Active",
+    "severity": "INFO",
+    "body": "Starter collections (pages, listings, notices, drops) are now encrypted inside vault/<collection>/*.png via Pillow\\Steganography.",
+    "author": "sysop",
+    "pinned": true,
+    "published_at": "2026-12-19"
+  },
+  {
+    "id": "key-hygiene",
+    "title": "Rotate Demo Keys Before Production",
+    "severity": "WARN",
+    "body": "Replace placeholder PGP keys in drafts/identity.json, run `php bin/darky keygen --write`, and delete drafts/ before deploying to Tor.",
+    "author": "secops",
+    "pinned": false,
+    "published_at": "2026-12-19"
+  }
+]
