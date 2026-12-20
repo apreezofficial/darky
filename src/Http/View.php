@@ -107,7 +107,7 @@ final class View
     </main>
 
     <footer class="footer">
-        <span>DARKY BBS // PIXEL-DB STARTER // ZERO PLAINTEXT // ZERO JAVASCRIPT</span>
+        <span>DARKY BBS // PIXEL-BACKED STORAGE AT REST // ZERO SQL // ZERO JAVASCRIPT</span>
         <span>POWERED BY <code>pillow-php</code></span>
     </footer>
 </div>
@@ -246,9 +246,9 @@ HTML;
             . '<pre class="ascii-banner" aria-hidden="true">'
             . "  ____    _    ____  _  ____   __\n"
             . " |  _ \\  / \\  |  _ \\| |/ /\\ \\ / /   PIXEL-DB ONION STARTER\n"
-            . " | | | |/ _ \\ | |_) | ' /  \\ V /    MODELS STORED ONLY IN PNG PIXELS\n"
+            . " | | | |/ _ \\ | |_) | ' /  \\ V /    RECORDS ENCRYPTED INSIDE PNG PIXELS\n"
             . " | |_| / ___ \\|  _ <| . \\   | |     XChaCha20-Poly1305 + PLW1 RGB LSB\n"
-            . " |____/_/   \\_\\_| \\_\\_|\\_\\  |_|     ZERO SQL · ZERO PLAINTEXT · ZERO JS"
+            . " |____/_/   \\_\\_| \\_\\_|\\_\\  |_|     ZERO SQL · NO EXTERNAL ASSETS · ZERO JS"
             . '</pre>'
             . '<dl class="telemetry-grid">'
             . '<div><dt>ONION ADDRESS</dt><dd>' . self::h($onion) . '</dd></div>'
@@ -270,8 +270,14 @@ HTML;
      * @param list<Listing> $listings
      * @param list<string> $categories
      */
-    public static function directory(Config $config, array $listings, array $categories, ?string $activeCategory): string
-    {
+    public static function directory(
+        Config $config,
+        array $listings,
+        array $categories,
+        ?string $activeCategory,
+        int $currentPage = 1,
+        int $totalPages = 1,
+    ): string {
         $filterBar = '<a href="/?directory=1" class="nav-item' . ($activeCategory === null || $activeCategory === '' ? ' active' : '') . '">[ ALL ]</a>';
         foreach ($categories as $cat) {
             $isAct = $activeCategory === $cat ? ' active' : '';
@@ -303,6 +309,9 @@ HTML;
             $cards .= '</div>';
         }
 
+        $baseQuery = '/?directory=1' . ($activeCategory !== null && $activeCategory !== '' ? '&category=' . rawurlencode($activeCategory) : '');
+        $pager = self::paginationBar($baseQuery, $currentPage, $totalPages);
+
         return '<div class="breadcrumb"><a href="/">&larr; CD /INDEX</a></div>'
             . '<section class="stack">'
             . '<div class="terminal-box">'
@@ -311,6 +320,7 @@ HTML;
             . '<div class="nav">' . $filterBar . '</div>'
             . '</div>'
             . $cards
+            . $pager
             . '</section>';
     }
 
@@ -440,9 +450,12 @@ HTML;
         Config $config,
         array $drops,
         int $totalDropPngs,
+        int $publicDropCount,
         string $csrfToken,
         ?string $notice = null,
         ?string $error = null,
+        int $currentPage = 1,
+        int $totalPages = 1,
     ): string {
         $noticeHtml = $notice !== null
             ? '<div class="alert alert-ok"><strong>SEALED:</strong> ' . self::h($notice) . '</div>'
@@ -500,7 +513,8 @@ HTML;
             }
         }
 
-        $privateCount = max(0, $totalDropPngs - count($drops));
+        $privateCount = max(0, $totalDropPngs - $publicDropCount);
+        $pager = self::paginationBar('/?drops=1', $currentPage, $totalPages);
 
         return '<div class="breadcrumb"><a href="/">&larr; CD /INDEX</a></div>'
             . '<section class="stack">'
@@ -508,11 +522,33 @@ HTML;
             . '<div class="terminal-box">'
             . '<div class="box-head">'
             . '<div class="box-title">++ PUBLIC PIXEL BBS FEED ++</div>'
-            . '<span class="mono-dim">' . count($drops) . ' public · ' . $privateCount . ' private sealed</span>'
+            . '<span class="mono-dim">' . $publicDropCount . ' public · ' . $privateCount . ' private sealed</span>'
             . '</div>'
             . '<div class="stack">' . $feedHtml . '</div>'
+            . $pager
             . '</div>'
             . '</section>';
+    }
+
+    private static function paginationBar(string $baseUrl, int $currentPage, int $totalPages): string
+    {
+        if ($totalPages <= 1) {
+            return '';
+        }
+        $sep = str_contains($baseUrl, '?') ? '&amp;' : '?';
+        $base = self::h($baseUrl);
+        $prev = $currentPage > 1
+            ? '<a href="' . $base . $sep . 'page=' . ($currentPage - 1) . '" class="nav-item">[ &larr; PREV ]</a>'
+            : '<span class="nav-item disabled">[ &larr; PREV ]</span>';
+        $next = $currentPage < $totalPages
+            ? '<a href="' . $base . $sep . 'page=' . ($currentPage + 1) . '" class="nav-item">[ NEXT &rarr; ]</a>'
+            : '<span class="nav-item disabled">[ NEXT &rarr; ]</span>';
+
+        return '<nav class="pagination" aria-label="Pagination">'
+            . $prev
+            . '<span class="mono-dim">PAGE ' . $currentPage . ' / ' . $totalPages . '</span>'
+            . $next
+            . '</nav>';
     }
 
     public static function gate(int $pngCount, int $dropCount, ?string $error, string $csrfToken): string

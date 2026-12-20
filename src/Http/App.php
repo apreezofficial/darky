@@ -188,10 +188,15 @@ final class App
                     ? $this->vault->loadListings($activeKey, $activeCat)
                     : $allListings;
 
+                $perPage = 6;
+                $totalPages = max(1, (int) ceil(count($filtered) / $perPage));
+                $currentPage = max(1, min($totalPages, (int) ($query['page'] ?? 1)));
+                $pagedListings = array_slice($filtered, ($currentPage - 1) * $perPage, $perPage);
+
                 return $this->htmlResponse(
                     200,
                     'Onion Directory',
-                    View::directory($this->config, $filtered, $categories, $activeCat),
+                    View::directory($this->config, $pagedListings, $categories, $activeCat, $currentPage, $totalPages),
                     $csrfToken,
                     $session,
                     $identity,
@@ -227,10 +232,16 @@ final class App
                 $drops = $this->vault->loadDrops($activeKey, includePrivate: false);
                 $totalDrops = count($this->vault->listDropPngPaths());
                 $notice = isset($query['sealed']) ? (string) $query['sealed'] : null;
+
+                $perPage = 10;
+                $totalPages = max(1, (int) ceil(count($drops) / $perPage));
+                $currentPage = max(1, min($totalPages, (int) ($query['page'] ?? 1)));
+                $pagedDrops = array_slice($drops, ($currentPage - 1) * $perPage, $perPage);
+
                 return $this->htmlResponse(
                     200,
                     'Dead-Drop & BBS',
-                    View::drops($this->config, $drops, $totalDrops, $csrfToken, $notice),
+                    View::drops($this->config, $pagedDrops, $totalDrops, count($drops), $csrfToken, $notice, null, $currentPage, $totalPages),
                     $csrfToken,
                     $session,
                     $identity,
@@ -256,6 +267,18 @@ final class App
                     200,
                     $page->title,
                     View::page($this->config, $page),
+                    $csrfToken,
+                    $session,
+                    $identity,
+                    'index'
+                );
+            }
+
+            if ($path !== '/' && $path !== '/index.php') {
+                return $this->htmlResponse(
+                    404,
+                    'Not Found',
+                    View::errorPage('Route Not Found', "No endpoint exists at '{$path}'."),
                     $csrfToken,
                     $session,
                     $identity,
@@ -321,6 +344,9 @@ final class App
             $binaryKey = Crypto::keyFromHex($rawHex);
             $this->vault->loadIdentity($binaryKey);
             $this->vault->loadAll($binaryKey);
+            $this->vault->loadListings($binaryKey);
+            $this->vault->loadNotices($binaryKey);
+            $this->vault->loadDrops($binaryKey, includePrivate: true);
         } catch (\Throwable $e) {
             return $this->htmlResponse(
                 403,
@@ -365,7 +391,7 @@ final class App
             return $this->htmlResponse(
                 403,
                 'Dead-Drop & BBS',
-                View::drops($this->config, $drops, $totalDrops, $csrfToken, null, 'Drop submissions are disabled.'),
+                View::drops($this->config, $drops, $totalDrops, count($drops), $csrfToken, null, 'Drop submissions are disabled.'),
                 $csrfToken,
                 $session,
                 $identity,
@@ -378,7 +404,7 @@ final class App
             return $this->htmlResponse(
                 429,
                 'Dead-Drop & BBS',
-                View::drops($this->config, $drops, $totalDrops, $csrfToken, null, 'Vault drop capacity limit reached.'),
+                View::drops($this->config, $drops, $totalDrops, count($drops), $csrfToken, null, 'Vault drop capacity limit reached.'),
                 $csrfToken,
                 $session,
                 $identity,
@@ -396,7 +422,7 @@ final class App
             return $this->htmlResponse(
                 400,
                 'Dead-Drop & BBS',
-                View::drops($this->config, $drops, $totalDrops, $csrfToken, null, 'Subject and message are required.'),
+                View::drops($this->config, $drops, $totalDrops, count($drops), $csrfToken, null, 'Subject and message are required.'),
                 $csrfToken,
                 $session,
                 $identity,
