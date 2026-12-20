@@ -1,0 +1,425 @@
+<?php
+declare(strict_types=1);
+
+namespace Darky;
+
+use Darky\Database\PixelDatabase;
+use Darky\Models\Drop;
+use Darky\Models\Listing;
+use Darky\Models\Notice;
+use Darky\Models\Page;
+use Darky\Models\SiteIdentity;
+use Pillow\Steganography;
+
+final class Vault
+{
+    public function __construct(private readonly string $vaultDir) {}
+
+    public function vaultDir(): string
+    {
+        return $this->vaultDir;
+    }
+
+    public function db(string $binaryKey): PixelDatabase
+    {
+        return new PixelDatabase($this->vaultDir, $binaryKey);
+    }
+
+    public function dropsDir(): string
+    {
+        return $this->vaultDir . '/drops';
+    }
+
+    public function pagesDir(): string
+    {
+        return $this->vaultDir . '/pages';
+    }
+
+    public function listingsDir(): string
+    {
+        return $this->vaultDir . '/listings';
+    }
+
+    public function noticesDir(): string
+    {
+        return $this->vaultDir . '/notices';
+    }
+
+    public function identityPath(): string
+    {
+        return $this->vaultDir . '/identity.png';
+    }
+
+    /**
+     * Encrypts and embeds a Page into vault/pages/ (or custom output path).
+     *
+     * @return array{path: string, width: int, height: int, capacity: int, payloadBytes: int}
+     */
+    public function packPage(
+        Page $page,
+        string $binaryKey,
+        ?string $carrierPngPath = null,
+        string $style = 'obsidian',
+        ?string $outputPath = null,
+        bool $opaque = false,
+    ): array {
+        if ($outputPath !== null) {
+            return $this->embedJson($page->toPayloadArray(), $binaryKey, $outputPath, $carrierPngPath, $style);
+        }
+
+        $filename = $opaque
+            ? null
+            : sprintf('%02d-%s.png', max(0, min(99, $page->order)), Page::sanitizeSlug($page->slug));
+
+        $saved = $this->db($binaryKey)->pages()->save($page, $style, $opaque, $carrierPngPath, $filename);
+        $meta = $saved->pixelMeta;
+        return [
+            'path' => $meta?->assetPath ?? '',
+            'width' => $meta?->width ?? 0,
+            'height' => $meta?->height ?? 0,
+            'capacity' => $meta?->capacityBytes ?? 0,
+            'payloadBytes' => $meta?->payloadBytes ?? 0,
+        ];
+    }
+
+    /**
+     * Encrypts and embeds SiteIdentity (onion address, PGP key, canary, mirrors) into vault/identity.png.
+     *
+     * @return array{path: string, width: int, height: int, capacity: int, payloadBytes: int}
+     */
+    public function packIdentity(
+        SiteIdentity $identity,
+        string $binaryKey,
+        ?string $carrierPngPath = null,
+        string $style = 'matrix',
+    ): array {
+        $this->ensureDir($this->vaultDir);
+        return $this->embedJson(
+            $identity->toPayloadArray(),
+            $binaryKey,
+            $this->identityPath(),
+            $carrierPngPath,
+            $style
+        );
+    }
+
+    public function loadIdentity(string $binaryKey): ?SiteIdentity
+    {
+        return $this->db($binaryKey)->identity();
+    }
+
+    /**
+     * Encrypts and embeds a dead-drop / BBS post straight into a new PNG inside vault/drops/.
+     *
+     * @return array{drop: Drop, path: string, width: int, height: int, capacity: int, payloadBytes: int}
+     */
+    public function packDrop(
+        string $handle,
+        string $subject,
+        string $message,
+        bool $isPrivate,
+        string $binaryKey,
+        string $style = 'obsidian',
+    ): array {
+        $id = 'drop-' . gmdate('YmdHis') . '-' . bin2hex(random_bytes(4));
+        $drop = new Drop(
+            id: $id,
+            handle: trim($handle) !== '' ? trim($handle) : 'anon',
+            subject: trim($subject) !== '' ? trim($subject) : 'Untitled Drop',
+            message: trim($message),
+            isPrivate: $isPrivate,
+            createdAt: gmdate('Y-m-d\TH:i:s\Z'),
+        );
+
+        $saved = $this->db($binaryKey)->drops()->save($drop, $style, false, null, $id . '.png');
+        $meta = $saved->pixelMeta;
+
+        return [
+            'drop' => $saved,
+            'path' => $meta?->assetPath ?? '',
+            'width' => $meta?->width ?? 0,
+            'height' => $meta?->height ?? 0,
+            'capacity' => $meta?->capacityBytes ?? 0,
+            'payloadBytes' => $meta?->payloadBytes ?? 0,
+        ];
+    }
+
+    /** @return list<string> */
+    public function listDropPngPaths(): array
+    {
+        return $this->globPngs($this->dropsDir());
+    }
+
+    /** @return list<Drop> */
+    public function loadDrops(string $binaryKey, bool $includePrivate = false): array
+    {
+        $drops = $this->db($binaryKey)->drops()->all();
+        if (!$includePrivate) {
+            $drops = array_values(array_filter($drops, static fn (Drop $d): bool => !$d->isPrivate));
+        }
+        usort($drops, static fn (Drop $a, Drop $b): int => strcmp($b->createdAt, $a->createdAt));
+        return $drops;
+    }
+
+    public function findDropById(string $id, string $binaryKey, bool $includePrivate = false): ?Drop
+    {
+        $target = Page::sanitizeSlug($id);
+        foreach ($this->loadDrops($binaryKey, $includePrivate) as $drop) {
+            if ($drop->id === $target) {
+                return $drop;
+            }
+        }
+        return null;
+    }
+
+    /** @return list<Listing> */
+    public function loadListings(string $binaryKey, ?string $category = null): array
+    {
+        $listings = $this->db($binaryKey)->listings()->all();
+        if ($category !== null && $category !== '') {
+            $cat = strtolower(trim($category));
+            $listings = array_values(array_filter($listings, static fn (Listing $l): bool => $l->category === $cat));
+        }
+        usort($listings, static function (Listing $a, Listing $b): int {
+            $feat = ($b->featured ? 1 : 0) <=> ($a->featured ? 1 : 0);
+            return $feat !== 0 ? $feat : strcmp($a->title, $b->title);
+        });
+        return $listings;
+    }
+
+    /** @return list<Notice> */
+    public function loadNotices(string $binaryKey): array
+    {
+        $notices = $this->db($binaryKey)->notices()->all();
+        usort($notices, static function (Notice $a, Notice $b): int {
+            $pin = ($b->pinned ? 1 : 0) <=> ($a->pinned ? 1 : 0);
+            return $pin !== 0 ? $pin : strcmp($b->publishedAt, $a->publishedAt);
+        });
+        return $notices;
+    }
+
+    /**
+     * Inspects a PNG without requiring a key, optionally decrypting if $binaryKey is provided.
+     *
+     * @return array{
+     *     path: string,
+     *     fileSize: int,
+     *     width: int,
+     *     height: int,
+     *     capacity: int,
+     *     hasPayload: bool,
+     *     decrypted: ?string,
+     *     page: ?Page,
+     *     decryptError: ?string
+     * }
+     */
+    public function inspect(string $pngPath, ?string $binaryKey = null): array
+    {
+        $carrier = Steganography::open($pngPath);
+        $hasPayload = $carrier->hasPayload();
+        $decrypted = null;
+        $page = null;
+        $decryptError = null;
+
+        if ($binaryKey !== null && $hasPayload) {
+            try {
+                $decrypted = $carrier->decrypt($binaryKey);
+                $decoded = json_decode($decrypted, true);
+                if (is_array($decoded) && isset($decoded['slug'], $decoded['body']) && ($decoded['kind'] ?? 'page') === 'page') {
+                    $page = Page::fromPayloadArray(
+                        data: $decoded,
+                        assetName: basename($pngPath),
+                        assetPath: $pngPath,
+                        width: $carrier->width(),
+                        height: $carrier->height(),
+                        capacityBytes: $carrier->capacity(),
+                        payloadBytes: strlen($decrypted),
+                    );
+                }
+            } catch (\Throwable $e) {
+                $decryptError = $e->getMessage();
+            }
+        }
+
+        return [
+            'path' => $pngPath,
+            'fileSize' => (int) (@filesize($pngPath) ?: 0),
+            'width' => $carrier->width(),
+            'height' => $carrier->height(),
+            'capacity' => $carrier->capacity(),
+            'hasPayload' => $hasPayload,
+            'decrypted' => $decrypted,
+            'page' => $page,
+            'decryptError' => $decryptError,
+        ];
+    }
+
+    public function unpack(string $pngPath, string $binaryKey): Page
+    {
+        $carrier = Steganography::open($pngPath);
+        if (!$carrier->hasPayload()) {
+            throw new \RuntimeException("No PLW1 steganographic payload found in {$pngPath}.");
+        }
+
+        $plaintext = $carrier->decrypt($binaryKey);
+        $decoded = json_decode($plaintext, true);
+        if (!is_array($decoded) || !isset($decoded['body'])) {
+            throw new \RuntimeException("Decrypted payload in {$pngPath} is not a valid Darky page envelope.");
+        }
+
+        return Page::fromPayloadArray(
+            data: $decoded,
+            assetName: basename($pngPath),
+            assetPath: $pngPath,
+            width: $carrier->width(),
+            height: $carrier->height(),
+            capacityBytes: $carrier->capacity(),
+            payloadBytes: strlen($plaintext),
+        );
+    }
+
+    /**
+     * Lists raw PNG files for pages (both vault/pages/*.png and legacy vault/*.png).
+     *
+     * @return list<string>
+     */
+    public function listPngPaths(): array
+    {
+        return array_values(array_unique(array_merge(
+            $this->globPngs($this->pagesDir()),
+            $this->globPngs($this->vaultDir)
+        )));
+    }
+
+    /**
+     * Decrypts and returns all Darky pages stored inside PNG pixels.
+     *
+     * @return list<Page>
+     */
+    public function loadAll(string $binaryKey): array
+    {
+        $pages = $this->db($binaryKey)->pages()->all();
+        $seenSlugs = [];
+        foreach ($pages as $p) {
+            $seenSlugs[$p->slug] = true;
+        }
+
+        // Backward-compatibility: also scan top-level vault/*.png
+        foreach ($this->globPngs($this->vaultDir) as $path) {
+            $carrier = Steganography::open($path);
+            if (!$carrier->hasPayload()) {
+                continue;
+            }
+            $plaintext = $carrier->decrypt($binaryKey);
+            $decoded = json_decode($plaintext, true);
+            if (!is_array($decoded)) {
+                continue;
+            }
+            $kind = (string) ($decoded['kind'] ?? 'page');
+            if ($kind !== 'page' || !isset($decoded['body'])) {
+                continue;
+            }
+            $page = Page::fromPayloadArray(
+                data: $decoded,
+                assetName: basename($path),
+                assetPath: $path,
+                width: $carrier->width(),
+                height: $carrier->height(),
+                capacityBytes: $carrier->capacity(),
+                payloadBytes: strlen($plaintext),
+            );
+            if (!isset($seenSlugs[$page->slug])) {
+                $pages[] = $page;
+                $seenSlugs[$page->slug] = true;
+            }
+        }
+
+        usort($pages, static function (Page $a, Page $b): int {
+            $cmp = $a->order <=> $b->order;
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+            $cmp = strcmp($b->publishedAt, $a->publishedAt);
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+            return strcmp($a->title, $b->title);
+        });
+
+        return $pages;
+    }
+
+    public function findBySlug(string $slug, string $binaryKey): ?Page
+    {
+        $target = Page::sanitizeSlug($slug);
+        foreach ($this->loadAll($binaryKey) as $page) {
+            if ($page->slug === $target) {
+                return $page;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array{path: string, width: int, height: int, capacity: int, payloadBytes: int}
+     */
+    private function embedJson(
+        array $payload,
+        string $binaryKey,
+        string $dest,
+        ?string $carrierPngPath,
+        string $style,
+    ): array {
+        $json = json_encode(
+            $payload,
+            JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+        );
+        $payloadBytes = strlen($json);
+
+        if ($carrierPngPath !== null) {
+            $carrier = Steganography::open($carrierPngPath);
+            $capacity = $carrier->capacity();
+            if ($payloadBytes > $capacity) {
+                throw new \LengthException(
+                    "Carrier PNG capacity ({$capacity} bytes) is smaller than payload ({$payloadBytes} bytes)."
+                );
+            }
+        } else {
+            $pngBytes = CarrierGenerator::generatePngBytes($payloadBytes, $style);
+            $carrier = Steganography::fromString($pngBytes);
+        }
+
+        $this->ensureDir(dirname($dest));
+        $carrier->encrypt($json, $binaryKey)->save($dest);
+
+        return [
+            'path' => $dest,
+            'width' => $carrier->width(),
+            'height' => $carrier->height(),
+            'capacity' => $carrier->capacity(),
+            'payloadBytes' => $payloadBytes,
+        ];
+    }
+
+    /** @return list<string> */
+    private function globPngs(string $dir): array
+    {
+        if (!is_dir($dir)) {
+            return [];
+        }
+        $files = glob($dir . '/*.png');
+        if ($files === false) {
+            return [];
+        }
+        sort($files, SORT_STRING);
+        return array_values(array_filter($files, 'is_file'));
+    }
+
+    private function ensureDir(string $dir): void
+    {
+        if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
+            throw new \RuntimeException("Unable to create directory: {$dir}");
+        }
+    }
+}
