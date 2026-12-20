@@ -32,6 +32,7 @@ try {
         'unpack' => cmdUnpack($rootDir, $positionals, $flags),
         'list' => cmdList($rootDir, $flags),
         'drops' => cmdDrops($rootDir, $flags),
+        'doctor' => cmdDoctor($rootDir, $flags),
         'help', '--help', '-h' => cmdHelp(),
         default => cmdUnknown($command),
     };
@@ -170,6 +171,38 @@ function cmdPack(string $rootDir, array $positionals, array $flags): int
             $res['payloadBytes'],
             $res['capacity']
         );
+        return 0;
+    }
+
+    if (basename($draftPath) === 'listings.json') {
+        $rows = json_decode((string) file_get_contents($draftPath), true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($rows)) {
+            throw new \RuntimeException('listings.json must contain an array of listing objects.');
+        }
+        $q = $vault->db($key)->listings();
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $saved = $q->save(Listing::fromArray($row), $style, $opaque, $carrierPath);
+            echo sprintf("Packed listing '%s' -> %s\n", $saved->id, $saved->pixelMeta?->assetPath ?? '');
+        }
+        return 0;
+    }
+
+    if (basename($draftPath) === 'notices.json') {
+        $rows = json_decode((string) file_get_contents($draftPath), true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($rows)) {
+            throw new \RuntimeException('notices.json must contain an array of notice objects.');
+        }
+        $q = $vault->db($key)->notices();
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $saved = $q->save(Notice::fromArray($row), $style, $opaque, $carrierPath);
+            echo sprintf("Packed notice '%s' -> %s\n", $saved->id, $saved->pixelMeta?->assetPath ?? '');
+        }
         return 0;
     }
 
@@ -575,6 +608,57 @@ function cmdDrops(string $rootDir, array $flags): int
     return 0;
 }
 
+function cmdDoctor(string $rootDir, array $flags): int
+{
+    $ok = true;
+    $check = static function (string $label, bool $pass, string $detail) use (&$ok): void {
+        $tag = $pass ? '[OK]  ' : '[FAIL]';
+        if (!$pass) {
+            $ok = false;
+        }
+        echo "{$tag} {$label}: {$detail}\n";
+    };
+
+    $check('PHP version', version_compare(PHP_VERSION, '8.2.0', '>='), PHP_VERSION);
+    $check('ext-gd', extension_loaded('gd'), extension_loaded('gd') ? 'loaded' : 'missing');
+    $check('ext-sodium', extension_loaded('sodium'), extension_loaded('sodium') ? 'loaded' : 'missing');
+
+    $config = Config::load($rootDir);
+    $vaultWritable = is_dir($config->vaultDir) && is_writable($config->vaultDir);
+    $check('Vault directory', $vaultWritable, $config->vaultDir);
+
+    $key = resolveBinaryKey($config, $flags, false);
+    if ($key === null) {
+        $check('DARKY_KEY', $config->gateEnabled, $config->gateEnabled ? 'not set (gate mode enabled)' : 'missing in .env (run `composer setup`)');
+    } else {
+        $check('DARKY_KEY', true, 'valid 32-byte hex key');
+        $vault = new Vault($config->vaultDir);
+        try {
+            $id = $vault->loadIdentity($key);
+            $pages = $vault->loadAll($key);
+            $listings = $vault->loadListings($key);
+            $notices = $vault->loadNotices($key);
+            $drops = $vault->loadDrops($key, includePrivate: true);
+            $check(
+                'Pixel integrity',
+                true,
+                sprintf(
+                    'identity=%s, pages=%d, listings=%d, notices=%d, drops=%d',
+                    $id !== null ? 'ok' : 'none',
+                    count($pages),
+                    count($listings),
+                    count($notices),
+                    count($drops)
+                )
+            );
+        } catch (\Throwable $e) {
+            $check('Pixel integrity', false, $e->getMessage());
+        }
+    }
+
+    return $ok ? 0 : 1;
+}
+
 function cmdHelp(): int
 {
     echo <<<TXT
@@ -585,8 +669,9 @@ Usage:
 
 Commands:
   setup                          Create .env, generate DARKY_KEY, and seed all pixel collections
+  doctor                         Verify PHP extensions, vault permissions, key, and PNG decryption
   keygen [--write]               Generate a 64-char hex XChaCha20-Poly1305 key
-  pack <draft> [options]         Encrypt and embed a .md, .json, or identity.json draft into a PNG
+  pack <draft> [options]         Encrypt and embed a .md, .json, or identity/listings/notices JSON
        --out=<path.png>          Custom output PNG path (defaults to vault/pages/<order>-<slug>.png)
        --carrier=<base.png>      Embed into an existing lossless PNG instead of generating one
        --style=<name>            Generated carrier style: obsidian, nebula, horizon, matrix
