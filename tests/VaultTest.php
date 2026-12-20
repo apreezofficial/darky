@@ -150,6 +150,47 @@ MD);
         $this->assertSame('Body text here.', $page->body);
     }
 
+    public function testTinyJpegCarrierAutoFitsAndPasswordInspectWorks(): void
+    {
+        $jpegPath = $this->tempDir . '/tiny-carrier.jpg';
+        $img = imagecreatetruecolor(16, 16);
+        imagefill($img, 0, 0, imagecolorallocate($img, 40, 80, 120));
+        imagejpeg($img, $jpegPath, 90);
+
+        $key = Crypto::generateKey();
+        $vault = new Vault($this->tempDir);
+
+        $page = new Page(
+            slug: 'jpeg-fit',
+            title: 'JPEG Auto-Fitted Page',
+            summary: 'Embedded from a tiny 16x16 JPEG carrier.',
+            order: 1,
+            publishedAt: '2026-12-20',
+            tags: ['jpeg'],
+            body: str_repeat('Pixel payload test. ', 20),
+        );
+
+        $packed = $vault->packPage($page, $key, carrierPngPath: $jpegPath);
+        $this->assertGreaterThan(16, $packed['width']);
+        $this->assertFileExists($packed['path']);
+
+        $unpacked = $vault->unpack($packed['path'], $key);
+        $this->assertSame('jpeg-fit', $unpacked->slug);
+        $this->assertSame($page->body, $unpacked->body);
+
+        // Password-encrypted PNG inspection via pillow-php v1.0
+        $pwPng = $this->tempDir . '/pw-carrier.png';
+        \Pillow\Steganography::open($jpegPath)
+            ->fitCapacity(64)
+            ->encryptWithPassword('secret-passphrase-payload', 'correct-horse-battery')
+            ->save($pwPng);
+
+        $inspected = $vault->inspect($pwPng, password: 'correct-horse-battery');
+        $this->assertTrue($inspected['hasPayload']);
+        $this->assertSame('secret-passphrase-payload', $inspected['decrypted']);
+        $this->assertNull($inspected['decryptError']);
+    }
+
     private function removeDir(string $dir): void
     {
         if (!is_dir($dir)) {

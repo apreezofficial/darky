@@ -230,6 +230,55 @@ final class AppTest extends TestCase
         $this->assertStringContainsString('PAGE 2 / 2', $dirPage2->body);
     }
 
+    public function testInspectorDecryptsPasswordEncryptedPng(): void
+    {
+        $pwPng = $this->tempDir . '/pw-inspect.png';
+        $img = imagecreatetruecolor(96, 96);
+        imagefill($img, 0, 0, imagecolorallocate($img, 20, 30, 40));
+        imagepng($img, $pwPng);
+
+        \Pillow\Steganography::open($pwPng)
+            ->fitCapacity(64)
+            ->encryptWithPassword('inspector-passphrase-ok', 'my-secret-pass')
+            ->save($pwPng);
+
+        $config = new Config(
+            rootDir: $this->tempDir,
+            siteName: 'TEST DARKY',
+            tagline: 'Tagline',
+            onionAddress: 'testnodev3.onion',
+            keyHex: $this->hexKey,
+            gateEnabled: false,
+            vaultDir: $this->vaultDir,
+            showCarriers: true,
+        );
+        $app = new App($config, new Vault($this->vaultDir));
+        $session = [];
+        $app->handle('GET', '/', query: ['inspect' => '1'], session: $session);
+
+        $res = $app->handle(
+            'POST',
+            '/',
+            query: ['inspect' => '1'],
+            post: [
+                '_csrf' => $session['_csrf'],
+                'auth_mode' => 'password',
+                'key' => 'my-secret-pass',
+            ],
+            files: [
+                'png' => [
+                    'tmp_name' => $pwPng,
+                    'error' => UPLOAD_ERR_OK,
+                ],
+            ],
+            session: $session,
+        );
+
+        $this->assertSame(200, $res->status);
+        $this->assertStringContainsString('PLW1 PAYLOAD DETECTED', $res->body);
+        $this->assertStringContainsString('inspector-passphrase-ok', $res->body);
+    }
+
     private function removeDir(string $dir): void
     {
         if (!is_dir($dir)) {
