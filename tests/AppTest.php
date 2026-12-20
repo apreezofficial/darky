@@ -196,6 +196,40 @@ final class AppTest extends TestCase
         $this->assertArrayNotHasKey('darky_key', $session);
     }
 
+    public function testUnknownRouteReturns404AndDirectoryPaginationWorks(): void
+    {
+        $vault = new Vault($this->vaultDir);
+        $db = $vault->db($this->binaryKey);
+        for ($i = 1; $i <= 7; $i++) {
+            $db->listings()->save(new Listing("extra-{$i}", "Extra Node {$i}", 'service', "e{$i}.onion", 'Item'));
+        }
+
+        $config = new Config(
+            rootDir: $this->tempDir,
+            siteName: 'TEST DARKY',
+            tagline: 'Tagline',
+            onionAddress: 'testnodev3.onion',
+            keyHex: $this->hexKey,
+            gateEnabled: false,
+            vaultDir: $this->vaultDir,
+            showCarriers: true,
+        );
+        $app = new App($config, $vault);
+        $session = [];
+
+        $notFound = $app->handle('GET', '/does-not-exist', session: $session);
+        $this->assertSame(404, $notFound->status);
+        $this->assertStringContainsString('Route Not Found', $notFound->body);
+
+        $dirPage1 = $app->handle('GET', '/', query: ['directory' => '1', 'page' => '1'], session: $session);
+        $this->assertSame(200, $dirPage1->status);
+        $this->assertStringContainsString('PAGE 1 / 2', $dirPage1->body);
+
+        $dirPage2 = $app->handle('GET', '/', query: ['directory' => '1', 'page' => '2'], session: $session);
+        $this->assertSame(200, $dirPage2->status);
+        $this->assertStringContainsString('PAGE 2 / 2', $dirPage2->body);
+    }
+
     private function removeDir(string $dir): void
     {
         if (!is_dir($dir)) {
