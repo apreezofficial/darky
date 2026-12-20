@@ -1,0 +1,7 @@
+/vendor/
+/composer.lock
+.env
+/.phpunit.result.cache
+.DS_Store
+/vault/*.png
+/vault/**/*.png

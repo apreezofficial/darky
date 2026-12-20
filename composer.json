@@ -1,0 +1,46 @@
+{
+  "name": "apreezofficial/darky",
+  "description": "Starter template for building dark web websites where content is encrypted and embedded directly into image pixels instead of plain text, powered by pillow-php.",
+  "type": "project",
+  "license": "MIT",
+  "keywords": [
+    "dark-web",
+    "onion",
+    "tor",
+    "steganography",
+    "encryption",
+    "xchacha20",
+    "pillow-php",
+    "php"
+  ],
+  "require": {
+    "php": ">=8.2",
+    "ext-gd": "*",
+    "ext-sodium": "*",
+    "apreezofficial/pillow-php": "dev-main"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^10.5 || ^11.5"
+  },
+  "repositories": [
+    {
+      "type": "vcs",
+      "url": "https://github.com/apreezofficial/pillow-php.git"
+    }
+  ],
+  "autoload": {
+    "psr-4": {
+      "Darky\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Darky\\Tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "setup": "php bin/darky setup",
+    "serve": "php -S 127.0.0.1:8080 -t public public/router.php",
+    "test": "phpunit"
+  }
+}
