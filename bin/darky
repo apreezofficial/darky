@@ -457,15 +457,16 @@ PHP;
 function cmdInspect(string $rootDir, array $positionals, array $flags): int
 {
     if (!isset($positionals[0])) {
-        throw new \InvalidArgumentException('Usage: php bin/darky inspect <file.png> [--key=hex]');
+        throw new \InvalidArgumentException('Usage: php bin/darky inspect <image-file> [--key=hex | --password=pass]');
     }
 
     $config = Config::load($rootDir);
-    $key = resolveBinaryKey($config, $flags, false);
+    $password = isset($flags['password']) && is_string($flags['password']) ? $flags['password'] : null;
+    $key = $password !== null ? null : resolveBinaryKey($config, $flags, false);
     $pngPath = resolvePath($rootDir, $positionals[0]);
 
     $vault = new Vault($config->vaultDir);
-    $info = $vault->inspect($pngPath, $key);
+    $info = $vault->inspect($pngPath, $key, $password);
 
     echo "File:       {$info['path']}\n";
     echo "Size:       {$info['fileSize']} bytes\n";
@@ -495,16 +496,16 @@ function cmdInspect(string $rootDir, array $positionals, array $flags): int
 function cmdUnpack(string $rootDir, array $positionals, array $flags): int
 {
     if (!isset($positionals[0])) {
-        throw new \InvalidArgumentException('Usage: php bin/darky unpack <file.png> [--key=hex] [--out=file.md]');
+        throw new \InvalidArgumentException('Usage: php bin/darky unpack <file.png> [--key=hex | --password=pass] [--out=file.md]');
     }
 
     $config = Config::load($rootDir);
-    $key = resolveBinaryKey($config, $flags, true);
-    assert($key !== null);
+    $password = isset($flags['password']) && is_string($flags['password']) ? $flags['password'] : null;
+    $key = $password !== null ? null : resolveBinaryKey($config, $flags, true);
 
     $pngPath = resolvePath($rootDir, $positionals[0]);
     $vault = new Vault($config->vaultDir);
-    $page = $vault->unpack($pngPath, $key);
+    $page = $vault->unpack($pngPath, $key, $password);
 
     $output = "---\n"
         . "slug: {$page->slug}\n"
@@ -673,14 +674,14 @@ Commands:
   keygen [--write]               Generate a 64-char hex XChaCha20-Poly1305 key
   pack <draft> [options]         Encrypt and embed a .md, .json, or identity/listings/notices JSON
        --out=<path.png>          Custom output PNG path (defaults to vault/pages/<order>-<slug>.png)
-       --carrier=<base.png>      Embed into an existing lossless PNG instead of generating one
+       --carrier=<image>         Embed into PNG/JPEG/WebP/GIF (auto-fitted, saved as lossless PNG)
        --style=<name>            Generated carrier style: obsidian, nebula, horizon, matrix
        --opaque                  Use anonymized hash filename (node-<hash>.png)
        --key=<hex>               Override DARKY_KEY from .env
   build / db:seed [opts]         Pack identity.json, listings.json, notices.json, and drafts/*.md
   db:status                      Show PNG counts, payload bytes, and capacity per collection
   make:model <ModelName>         Scaffold a new PixelModel class in src/Models/
-  inspect <file.png> [--key=...] Inspect PNG dimensions, capacity, PLW1 header, and optional decryption
+  inspect <image> [--key|--password] Inspect capacity, PLW1 header, and optional decryption
   unpack <file.png> [--out=...]  Decrypt a carrier PNG back to Markdown with frontmatter
   list [--key=...]               List decrypted pages, identity carrier, and collection counts
   drops [--key=...]              Decrypt all dead-drops & BBS posts (including private drops)

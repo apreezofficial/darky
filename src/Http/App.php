@@ -456,13 +456,14 @@ final class App
     private function handleInspect(array $post, array $files, string $csrfToken, array $session): Response
     {
         $keyInput = trim((string) ($post['key'] ?? ''));
+        $authMode = (string) ($post['auth_mode'] ?? 'key');
         $file = $files['png'] ?? null;
 
         if (!is_array($file) || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
             return $this->htmlResponse(
                 400,
                 'Pixel Inspector',
-                View::inspector(null, 'Please choose a valid PNG file to inspect.', $csrfToken, $keyInput),
+                View::inspector(null, 'Please choose a valid image file to inspect.', $csrfToken, $keyInput),
                 $csrfToken,
                 $session,
                 null,
@@ -475,7 +476,7 @@ final class App
             return $this->htmlResponse(
                 400,
                 'Pixel Inspector',
-                View::inspector(null, 'Uploaded PNG could not be read.', $csrfToken, $keyInput),
+                View::inspector(null, 'Uploaded image could not be read.', $csrfToken, $keyInput),
                 $csrfToken,
                 $session,
                 null,
@@ -484,8 +485,16 @@ final class App
         }
 
         try {
-            $binaryKey = $keyInput !== '' ? Crypto::keyFromHex($keyInput) : null;
-            $result = $this->vault->inspect($tmpName, $binaryKey);
+            $binaryKey = null;
+            $password = null;
+            if ($keyInput !== '') {
+                if ($authMode === 'password') {
+                    $password = $keyInput;
+                } else {
+                    $binaryKey = Crypto::keyFromHex($keyInput);
+                }
+            }
+            $result = $this->vault->inspect($tmpName, $binaryKey, $password);
             return $this->htmlResponse(
                 200,
                 'Pixel Inspector',
