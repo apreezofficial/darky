@@ -5,16 +5,25 @@ namespace Darky\Http;
 
 use Darky\Config;
 use Darky\Models\Listing;
+use Darky\Models\Notice;
+use Darky\Models\Page;
 use Darky\Models\SiteIdentity;
 use Darky\Vault;
 use Pillow\Crypto;
 
 final class App
 {
+    private const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+    private readonly RateLimiter $rateLimiter;
+
     public function __construct(
         private readonly Config $config,
         private readonly Vault $vault,
-    ) {}
+        ?RateLimiter $rateLimiter = null,
+    ) {
+        $this->rateLimiter = $rateLimiter ?? new RateLimiter(sys_get_temp_dir());
+    }
 
     /**
      * Handles an HTTP request without touching global superglobals directly.
@@ -31,9 +40,23 @@ final class App
         array $post = [],
         array $files = [],
         array &$session = [],
+        string $clientId = 'local',
     ): Response {
         $method = strtoupper($method);
         $csrfToken = $this->ensureCsrfToken($session);
+
+        // Enforce idle session timeout in gate mode
+        $expiredNotice = null;
+        if ($this->isGateActive() && isset($session['darky_key'])) {
+            $lastSeen = (int) ($session['darky_last_seen'] ?? 0);
+            if ($lastSeen > 0 && (time() - $lastSeen) > $this->config->sessionTtl) {
+                unset($session['darky_key'], $session['darky_last_seen']);
+                $session['_regenerate'] = true;
+                $expiredNotice = 'Session timed out due to inactivity. Please unlock again.';
+            } else {
+                $session['darky_last_seen'] = time();
+            }
+        }
 
         $action = (string) ($query['action'] ?? '');
         $isInspect = isset($query['inspect']) || $path === '/inspect';
@@ -41,6 +64,7 @@ final class App
         $isDrops = isset($query['drops']) || $path === '/drops';
         $isPgp = isset($query['pgp']) || $path === '/pgp';
         $isMirrors = isset($query['mirrors']) || $path === '/mirrors';
+        $isStudio = isset($query['studio']) || $path === '/studio';
         $isIdentityCarrier = isset($query['carrier_identity']) || $path === '/carrier/identity.png';
 
         $carrierSlug = isset($query['carrier']) ? (string) $query['carrier'] : null;
@@ -77,13 +101,13 @@ final class App
             }
 
             if ($action === 'lock' || $path === '/lock') {
-                unset($session['darky_key']);
+                unset($session['darky_key'], $session['darky_last_seen']);
                 $session['_regenerate'] = true;
                 return $this->redirect('/');
             }
 
             if ($action === 'unlock' || $path === '/unlock') {
-                return $this->handleUnlock($post, $session, $csrfToken);
+                return $this->handleUnlock($post, $session, $csrfToken, $clientId);
             }
 
             if ($isInspect) {
@@ -92,6 +116,10 @@ final class App
 
             if ($action === 'drop' || $isDrops) {
                 return $this->handleDropSubmit($post, $session, $csrfToken);
+            }
+
+            if (str_starts_with($action, 'studio_')) {
+                return $this->handleStudioPost($action, $post, $files, $session, $csrfToken);
             }
         }
 
@@ -117,7 +145,7 @@ final class App
             return $this->htmlResponse(
                 200,
                 'Unlock Vault',
-                View::gate($pngCount, $dropCount, null, $csrfToken),
+                View::gate($pngCount, $dropCount, $this->vault->hasAuthCarrier(), $expiredNotice, $csrfToken),
                 $csrfToken,
                 $session,
                 null,
@@ -176,6 +204,36 @@ final class App
                 $headers = SecurityHeaders::defaults('image/png');
                 $headers['Content-Disposition'] = 'inline; filename="' . basename($assetPath) . '"';
                 return new Response(200, $headers, filePath: $assetPath);
+            }
+
+            // Authenticated Studio (only accessible when Gate is enabled + unlocked)
+            if ($isStudio) {
+                if (!$this->isStudioAvailable($session)) {
+                    return $this->htmlResponse(
+                        403,
+                        'Studio Disabled',
+                        View::errorPage('Studio Access Denied', 'Pixel Studio requires DARKY_GATE=true, DARKY_STUDIO=true, and an authenticated session.'),
+                        $csrfToken,
+                        $session,
+                        $identity,
+                        'index'
+                    );
+                }
+
+                $pages = $this->vault->loadAll($activeKey);
+                $listings = $this->vault->loadListings($activeKey);
+                $notices = $this->vault->loadNotices($activeKey);
+                $noticeMsg = isset($query['saved']) ? (string) $query['saved'] : null;
+
+                return $this->htmlResponse(
+                    200,
+                    'Pixel Studio',
+                    View::studio($pages, $listings, $notices, $csrfToken, $noticeMsg),
+                    $csrfToken,
+                    $session,
+                    $identity,
+                    'studio'
+                );
             }
 
             // Standard HTML routes
@@ -305,13 +363,13 @@ final class App
             );
         } catch (\Throwable $e) {
             if ($this->isGateActive()) {
-                unset($session['darky_key']);
+                unset($session['darky_key'], $session['darky_last_seen']);
                 $pngCount = count($this->vault->listPngPaths());
                 $dropCount = count($this->vault->listDropPngPaths());
                 return $this->htmlResponse(
                     403,
                     'Unlock Vault',
-                    View::gate($pngCount, $dropCount, $e->getMessage(), $csrfToken),
+                    View::gate($pngCount, $dropCount, $this->vault->hasAuthCarrier(), $e->getMessage(), $csrfToken),
                     $csrfToken,
                     $session,
                     null,
@@ -334,24 +392,18 @@ final class App
      * @param array<string, mixed> $post
      * @param array<string, mixed> $session
      */
-    private function handleUnlock(array $post, array &$session, string $csrfToken): Response
+    private function handleUnlock(array $post, array &$session, string $csrfToken, string $clientId): Response
     {
-        $rawHex = trim((string) ($post['key'] ?? ''));
         $pngPaths = $this->vault->listPngPaths();
         $dropPaths = $this->vault->listDropPngPaths();
+        $hasAuth = $this->vault->hasAuthCarrier();
 
-        try {
-            $binaryKey = Crypto::keyFromHex($rawHex);
-            $this->vault->loadIdentity($binaryKey);
-            $this->vault->loadAll($binaryKey);
-            $this->vault->loadListings($binaryKey);
-            $this->vault->loadNotices($binaryKey);
-            $this->vault->loadDrops($binaryKey, includePrivate: true);
-        } catch (\Throwable $e) {
+        $retryAfter = $this->rateLimiter->check($clientId);
+        if ($retryAfter !== null) {
             return $this->htmlResponse(
-                403,
-                'Unlock Vault',
-                View::gate(count($pngPaths), count($dropPaths), $e->getMessage(), $csrfToken),
+                429,
+                'Rate Limited',
+                View::gate(count($pngPaths), count($dropPaths), $hasAuth, "Too many failed unlock attempts. Try again in {$retryAfter}s.", $csrfToken),
                 $csrfToken,
                 $session,
                 null,
@@ -359,9 +411,202 @@ final class App
             );
         }
 
-        $session['darky_key'] = $rawHex;
+        $secret = trim((string) ($post['key'] ?? ''));
+
+        try {
+            if (preg_match('/^[0-9a-fA-F]{64}$/', $secret) === 1) {
+                $binaryKey = Crypto::keyFromHex($secret);
+            } elseif ($hasAuth && $secret !== '') {
+                $binaryKey = $this->vault->unlockWithPassphrase($secret);
+            } else {
+                throw new \InvalidArgumentException(
+                    $hasAuth
+                        ? 'Enter your passphrase or a 64-character hexadecimal key.'
+                        : 'Expected a 64-character hexadecimal key.'
+                );
+            }
+
+            $this->vault->loadIdentity($binaryKey);
+            $this->vault->loadAll($binaryKey);
+            $this->vault->loadListings($binaryKey);
+            $this->vault->loadNotices($binaryKey);
+            $this->vault->loadDrops($binaryKey, includePrivate: true);
+        } catch (\Throwable $e) {
+            $lockedOut = $this->rateLimiter->recordFailure($clientId);
+            $msg = $lockedOut !== null
+                ? "Too many failed attempts. Locked for {$lockedOut}s."
+                : $e->getMessage();
+
+            return $this->htmlResponse(
+                403,
+                'Unlock Vault',
+                View::gate(count($pngPaths), count($dropPaths), $hasAuth, $msg, $csrfToken),
+                $csrfToken,
+                $session,
+                null,
+                'index'
+            );
+        }
+
+        $this->rateLimiter->clear($clientId);
+        $session['darky_key'] = Crypto::keyToHex($binaryKey);
+        $session['darky_last_seen'] = time();
         $session['_regenerate'] = true;
         return $this->redirect('/');
+    }
+
+    /**
+     * @param array<string, mixed> $post
+     * @param array<string, mixed> $files
+     * @param array<string, mixed> $session
+     */
+    private function handleStudioPost(string $action, array $post, array $files, array $session, string $csrfToken): Response
+    {
+        if (!$this->isStudioAvailable($session)) {
+            return $this->htmlResponse(
+                403,
+                'Studio Access Denied',
+                View::errorPage('Studio Access Denied', 'Authenticate at the Gate to use Pixel Studio.'),
+                $csrfToken,
+                $session,
+                null,
+                'index'
+            );
+        }
+
+        $activeKey = $this->resolveActiveKey($session);
+        assert($activeKey !== null);
+        $identity = $this->vault->loadIdentity($activeKey);
+
+        try {
+            if ($action === 'studio_page') {
+                $title = substr(trim((string) ($post['title'] ?? '')), 0, 120);
+                $rawSlug = trim((string) ($post['slug'] ?? ''));
+                $slug = Page::sanitizeSlug($rawSlug !== '' ? $rawSlug : $title);
+                $summary = substr(trim((string) ($post['summary'] ?? '')), 0, 240);
+                $style = (string) ($post['style'] ?? 'obsidian');
+                $opaque = !empty($post['opaque']);
+                $body = (string) ($post['body'] ?? '');
+
+                if ($title === '' || trim($body) === '') {
+                    throw new \InvalidArgumentException('Page title and body are required.');
+                }
+
+                $tags = [];
+                foreach (explode(',', (string) ($post['tags'] ?? '')) as $t) {
+                    $clean = trim($t);
+                    if ($clean !== '') {
+                        $tags[] = $clean;
+                    }
+                }
+
+                $carrierPath = null;
+                $carrierFile = $files['carrier'] ?? null;
+                if (is_array($carrierFile) && ($carrierFile['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+                    if (($carrierFile['error'] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_OK) {
+                        throw new \RuntimeException('Carrier upload failed.');
+                    }
+                    $size = (int) ($carrierFile['size'] ?? 0);
+                    if ($size > self::MAX_UPLOAD_BYTES) {
+                        throw new \RuntimeException('Carrier image exceeds 5 MB limit.');
+                    }
+                    $tmp = (string) ($carrierFile['tmp_name'] ?? '');
+                    if ($tmp === '' || !is_file($tmp)) {
+                        throw new \RuntimeException('Uploaded carrier could not be read.');
+                    }
+                    $carrierPath = $tmp;
+                }
+
+                $page = new Page(
+                    slug: $slug,
+                    title: $title,
+                    summary: $summary,
+                    order: count($this->vault->loadAll($activeKey)) + 1,
+                    publishedAt: gmdate('Y-m-d'),
+                    tags: $tags,
+                    body: $body,
+                );
+                $res = $this->vault->packPage($page, $activeKey, $carrierPath, $style, opaque: $opaque);
+                return $this->redirect('/?studio=1&saved=' . rawurlencode("Page '{$slug}' packed into " . basename($res['path']) . " ({$res['width']}x{$res['height']} px)."));
+            }
+
+            if ($action === 'studio_listing') {
+                $title = substr(trim((string) ($post['title'] ?? '')), 0, 100);
+                $category = strtolower(substr(trim((string) ($post['category'] ?? 'service')), 0, 40)) ?: 'service';
+                $onion = substr(trim((string) ($post['onion_url'] ?? '')), 0, 120);
+                $status = strtoupper(substr(trim((string) ($post['status'] ?? 'ONLINE')), 0, 20)) ?: 'ONLINE';
+                $summary = substr(trim((string) ($post['summary'] ?? '')), 0, 300);
+                if ($title === '' || $onion === '' || $summary === '') {
+                    throw new \InvalidArgumentException('Title, onion URL, and summary are required.');
+                }
+                $listing = new Listing(
+                    id: Page::sanitizeSlug($title) . '-' . bin2hex(random_bytes(2)),
+                    title: $title,
+                    category: $category,
+                    onionUrl: $onion,
+                    summary: $summary,
+                    status: $status,
+                    createdAt: gmdate('Y-m-d'),
+                );
+                $saved = $this->vault->db($activeKey)->listings()->save($listing, 'horizon');
+                return $this->redirect('/?studio=1&saved=' . rawurlencode("Listing '{$saved->id}' packed into " . ($saved->pixelMeta?->assetName ?? 'PNG') . '.'));
+            }
+
+            if ($action === 'studio_notice') {
+                $title = substr(trim((string) ($post['title'] ?? '')), 0, 100);
+                $severity = (string) ($post['severity'] ?? 'INFO');
+                $body = substr(trim((string) ($post['body'] ?? '')), 0, 1000);
+                $pinned = !empty($post['pinned']);
+                if ($title === '' || $body === '') {
+                    throw new \InvalidArgumentException('Notice title and message are required.');
+                }
+                $notice = Notice::fromArray([
+                    'id' => Page::sanitizeSlug($title) . '-' . bin2hex(random_bytes(2)),
+                    'title' => $title,
+                    'severity' => $severity,
+                    'body' => $body,
+                    'pinned' => $pinned,
+                    'published_at' => gmdate('Y-m-d'),
+                ]);
+                $saved = $this->vault->db($activeKey)->notices()->save($notice, 'matrix');
+                return $this->redirect('/?studio=1&saved=' . rawurlencode("Notice '{$saved->id}' packed into " . ($saved->pixelMeta?->assetName ?? 'PNG') . '.'));
+            }
+
+            if ($action === 'studio_delete') {
+                $col = (string) ($post['collection'] ?? '');
+                $id = (string) ($post['id'] ?? '');
+                $db = $this->vault->db($activeKey);
+                $deleted = match ($col) {
+                    'pages' => $db->pages()->delete($id),
+                    'listings' => $db->listings()->delete($id),
+                    'notices' => $db->notices()->delete($id),
+                    default => throw new \InvalidArgumentException('Unsupported collection.'),
+                };
+                if (!$deleted) {
+                    throw new \RuntimeException("Record '{$id}' not found in {$col}.");
+                }
+                return $this->redirect('/?studio=1&saved=' . rawurlencode("Deleted '{$id}' from {$col}."));
+            }
+
+            throw new \InvalidArgumentException('Unknown studio action.');
+        } catch (\Throwable $e) {
+            return $this->htmlResponse(
+                400,
+                'Pixel Studio',
+                View::studio(
+                    $this->vault->loadAll($activeKey),
+                    $this->vault->loadListings($activeKey),
+                    $this->vault->loadNotices($activeKey),
+                    $csrfToken,
+                    null,
+                    $e->getMessage()
+                ),
+                $csrfToken,
+                $session,
+                $identity,
+                'studio'
+            );
+        }
     }
 
     /**
@@ -375,7 +620,7 @@ final class App
             return $this->htmlResponse(
                 403,
                 'Unlock Vault',
-                View::gate(count($this->vault->listPngPaths()), count($this->vault->listDropPngPaths()), 'Unlock vault before submitting a drop.', $csrfToken),
+                View::gate(count($this->vault->listPngPaths()), count($this->vault->listDropPngPaths()), $this->vault->hasAuthCarrier(), 'Unlock vault before submitting a drop.', $csrfToken),
                 $csrfToken,
                 $session,
                 null,
@@ -471,6 +716,18 @@ final class App
             );
         }
 
+        if ((int) ($file['size'] ?? 0) > self::MAX_UPLOAD_BYTES) {
+            return $this->htmlResponse(
+                400,
+                'Pixel Inspector',
+                View::inspector(null, 'Uploaded image exceeds 5 MB limit.', $csrfToken, $keyInput),
+                $csrfToken,
+                $session,
+                null,
+                'inspect'
+            );
+        }
+
         $tmpName = (string) ($file['tmp_name'] ?? '');
         if ($tmpName === '' || !is_file($tmpName)) {
             return $this->htmlResponse(
@@ -541,6 +798,12 @@ final class App
     }
 
     /** @param array<string, mixed> $session */
+    private function isStudioAvailable(array $session): bool
+    {
+        return $this->config->studioEnabled && $this->isGateActive() && $this->resolveActiveKey($session) !== null;
+    }
+
+    /** @param array<string, mixed> $session */
     private function ensureCsrfToken(array &$session): string
     {
         $token = $session['_csrf'] ?? null;
@@ -574,6 +837,7 @@ final class App
             'canaryDate' => $identity?->canaryDate ?? '',
             'isGated' => $this->isGateActive(),
             'isUnlocked' => $this->resolveActiveKey($session) !== null,
+            'studioAvailable' => $this->isStudioAvailable($session),
             'dropCount' => $resolvedDrops,
             'activeTab' => $activeTab,
             'csrfToken' => $csrfToken,

@@ -31,6 +31,7 @@ if (session_status() === PHP_SESSION_NONE) {
 $session = $_SESSION;
 $uriPath = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
 $path = is_string($uriPath) && $uriPath !== '' ? $uriPath : '/';
+$clientId = (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
 
 $response = $app->handle(
     method: (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'),
@@ -39,6 +40,7 @@ $response = $app->handle(
     post: $_POST,
     files: $_FILES,
     session: $session,
+    clientId: $clientId,
 );
 
 $shouldRegenerate = !empty($session['_regenerate']);

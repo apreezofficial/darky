@@ -637,3 +637,15 @@ textarea {
     opacity: 0.4;
     pointer-events: none;
 }
+
+.inline-check {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.8rem;
+    color: var(--text);
+}
+
+.inline-check input {
+    width: auto;
+}

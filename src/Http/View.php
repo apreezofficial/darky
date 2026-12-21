@@ -26,6 +26,7 @@ final class View
      *     canaryDate: string,
      *     isGated: bool,
      *     isUnlocked: bool,
+     *     studioAvailable?: bool,
      *     dropCount: int,
      *     activeTab: string,
      *     csrfToken: string
@@ -66,7 +67,8 @@ final class View
             . $navLink('/?drops=1', 'DROPS (' . $ctx['dropCount'] . ')', 'drops')
             . $navLink('/?pgp=1', 'PGP &amp; CANARY', 'pgp')
             . $navLink('/?mirrors=1', 'MIRRORS', 'mirrors')
-            . $navLink('/?inspect=1', 'INSPECTOR', 'inspect');
+            . $navLink('/?inspect=1', 'INSPECTOR', 'inspect')
+            . (!empty($ctx['studioAvailable']) ? $navLink('/?studio=1', 'STUDIO', 'studio') : '');
 
         return <<<HTML
 <!doctype html>
@@ -551,10 +553,20 @@ HTML;
             . '</nav>';
     }
 
-    public static function gate(int $pngCount, int $dropCount, ?string $error, string $csrfToken): string
+    public static function gate(int $pngCount, int $dropCount, bool $hasAuthCarrier, ?string $error, string $csrfToken): string
     {
         $errorHtml = $error !== null
             ? '<div class="alert alert-err"><strong>ACCESS DENIED:</strong> ' . self::h($error) . '</div>'
+            : '';
+
+        $label = $hasAuthCarrier
+            ? 'PASSPHRASE (vault/auth.png) OR 64-CHAR HEX KEY'
+            : '64-CHARACTER HEX KEY (XChaCha20-Poly1305)';
+        $placeholder = $hasAuthCarrier
+            ? 'Enter passphrase or 64-char hex key...'
+            : 'Enter 64-char hex key...';
+        $authNote = $hasAuthCarrier
+            ? ' Argond2id keyring <code>vault/auth.png</code> is active.'
             : '';
 
         $csrf = self::h($csrfToken);
@@ -562,16 +574,131 @@ HTML;
             . '<div class="terminal-box gate-card">'
             . '<div class="box-title">++ ZERO-KNOWLEDGE PIXEL GATE ++</div>'
             . '<h1>Authentication Required</h1>'
-            . '<p>This node holds <strong>' . $pngCount . '</strong> encrypted page carrier(s) and <strong>' . $dropCount . '</strong> encrypted drop carrier(s). No decryption key is stored on the server.</p>'
+            . '<p>This node holds <strong>' . $pngCount . '</strong> encrypted page carrier(s) and <strong>' . $dropCount . '</strong> encrypted drop carrier(s). No decryption key is stored on the server.' . $authNote . '</p>'
             . $errorHtml
             . '<form method="post" action="/?action=unlock" class="stack">'
             . '<input type="hidden" name="_csrf" value="' . $csrf . '">'
-            . '<label for="gate-key">64-CHARACTER HEX KEY (XChaCha20-Poly1305)</label>'
-            . '<input id="gate-key" type="password" name="key" autocomplete="off" spellcheck="false" placeholder="Enter 64-char hex key..." required>'
+            . '<label for="gate-key">' . $label . '</label>'
+            . '<input id="gate-key" type="password" name="key" autocomplete="off" spellcheck="false" placeholder="' . $placeholder . '" required>'
             . '<button type="submit" class="btn">UNLOCK PIXEL VAULT</button>'
             . '</form>'
             . '</div>'
             . '</section>';
+    }
+
+    /**
+     * @param list<Page> $pages
+     * @param list<Listing> $listings
+     * @param list<Notice> $notices
+     */
+    public static function studio(
+        array $pages,
+        array $listings,
+        array $notices,
+        string $csrfToken,
+        ?string $noticeMsg = null,
+        ?string $errorMsg = null,
+    ): string {
+        $csrf = self::h($csrfToken);
+        $banner = '';
+        if ($noticeMsg !== null) {
+            $banner .= '<div class="alert alert-ok"><strong>PACKED INTO PIXELS:</strong> ' . self::h($noticeMsg) . '</div>';
+        }
+        if ($errorMsg !== null) {
+            $banner .= '<div class="alert alert-err"><strong>ERROR:</strong> ' . self::h($errorMsg) . '</div>';
+        }
+
+        $rows = '';
+        foreach ($pages as $p) {
+            $rows .= self::studioRecordRow('pages', $p->slug, $p->title, $p->assetName, $p->payloadBytes, $csrf);
+        }
+        foreach ($listings as $l) {
+            $rows .= self::studioRecordRow('listings', $l->id, $l->title, $l->pixelMeta?->assetName ?? '', $l->pixelMeta?->payloadBytes ?? 0, $csrf);
+        }
+        foreach ($notices as $n) {
+            $rows .= self::studioRecordRow('notices', $n->id, $n->title, $n->pixelMeta?->assetName ?? '', $n->pixelMeta?->payloadBytes ?? 0, $csrf);
+        }
+        if ($rows === '') {
+            $rows = '<tr><td colspan="5" class="mono-dim">No records in vault collections yet.</td></tr>';
+        }
+
+        return '<div class="breadcrumb"><a href="/">&larr; CD /INDEX</a></div>'
+            . '<section class="stack">'
+            . '<div class="terminal-box">'
+            . '<div class="box-title">++ AUTHENTICATED PIXEL STUDIO (PLUG &amp; PLAY) ++</div>'
+            . '<p class="mono-dim">Create or update encrypted records directly into <code>vault/**/*.png</code>. Upload any PNG/JPEG/WebP/GIF carrier (auto-fitted to lossless PNG) or generate a procedural backdrop.</p>'
+            . $banner
+            . '</div>'
+            . '<div class="terminal-box">'
+            . '<div class="box-title">++ 1. PUBLISH ENCRYPTED PAGE (vault/pages/*.png) ++</div>'
+            . '<form method="post" action="/?action=studio_page" enctype="multipart/form-data" class="stack">'
+            . '<input type="hidden" name="_csrf" value="' . $csrf . '">'
+            . '<div class="form-row">'
+            . '<div class="field"><label for="st-title">TITLE</label><input id="st-title" type="text" name="title" maxlength="120" required></div>'
+            . '<div class="field"><label for="st-slug">SLUG (optional, auto from title)</label><input id="st-slug" type="text" name="slug" maxlength="80" placeholder="my-page"></div>'
+            . '</div>'
+            . '<div class="form-row">'
+            . '<div class="field"><label for="st-summary">SUMMARY</label><input id="st-summary" type="text" name="summary" maxlength="240"></div>'
+            . '<div class="field"><label for="st-tags">TAGS (comma-separated)</label><input id="st-tags" type="text" name="tags" placeholder="onion, guide"></div>'
+            . '</div>'
+            . '<div class="form-row">'
+            . '<div class="field"><label for="st-style">PROCEDURAL STYLE</label><select id="st-style" name="style"><option value="obsidian">obsidian</option><option value="nebula">nebula</option><option value="horizon">horizon</option><option value="matrix">matrix</option></select></div>'
+            . '<div class="field"><label for="st-carrier">CARRIER IMAGE (optional PNG/JPEG/WebP/GIF)</label><input id="st-carrier" type="file" name="carrier" accept="image/png,image/jpeg,image/webp,image/gif"></div>'
+            . '</div>'
+            . '<div class="field"><label for="st-body">MARKDOWN CONTENT</label><textarea id="st-body" name="body" rows="6" required placeholder="# Heading&#10;&#10;Encrypted content inside pixels..."></textarea></div>'
+            . '<label class="inline-check"><input type="checkbox" name="opaque" value="1"> Use anonymized filename (<code>node-&lt;hash&gt;.png</code>)</label>'
+            . '<div><button type="submit" class="btn">ENCRYPT &amp; PACK PAGE PNG</button></div>'
+            . '</form>'
+            . '</div>'
+            . '<div class="form-row">'
+            . '<div class="terminal-box">'
+            . '<div class="box-title">++ 2. ADD DIRECTORY LISTING ++</div>'
+            . '<form method="post" action="/?action=studio_listing" class="stack">'
+            . '<input type="hidden" name="_csrf" value="' . $csrf . '">'
+            . '<div class="field"><label for="stl-title">TITLE</label><input id="stl-title" type="text" name="title" maxlength="100" required></div>'
+            . '<div class="field"><label for="stl-cat">CATEGORY</label><input id="stl-cat" type="text" name="category" value="service" maxlength="40" required></div>'
+            . '<div class="field"><label for="stl-onion">ONION URL</label><input id="stl-onion" type="text" name="onion_url" placeholder="xxxx.onion" maxlength="120" required></div>'
+            . '<div class="field"><label for="stl-status">STATUS</label><select id="stl-status" name="status"><option value="VERIFIED">VERIFIED</option><option value="ONLINE">ONLINE</option><option value="STANDBY">STANDBY</option></select></div>'
+            . '<div class="field"><label for="stl-summary">SUMMARY</label><textarea id="stl-summary" name="summary" rows="3" required></textarea></div>'
+            . '<div><button type="submit" class="btn">PACK LISTING PNG</button></div>'
+            . '</form>'
+            . '</div>'
+            . '<div class="terminal-box">'
+            . '<div class="box-title">++ 3. POST NODE BULLETIN ++</div>'
+            . '<form method="post" action="/?action=studio_notice" class="stack">'
+            . '<input type="hidden" name="_csrf" value="' . $csrf . '">'
+            . '<div class="field"><label for="stn-title">TITLE</label><input id="stn-title" type="text" name="title" maxlength="100" required></div>'
+            . '<div class="field"><label for="stn-sev">SEVERITY</label><select id="stn-sev" name="severity"><option value="INFO">INFO</option><option value="WARN">WARN</option><option value="ALERT">ALERT</option></select></div>'
+            . '<div class="field"><label for="stn-body">MESSAGE</label><textarea id="stn-body" name="body" rows="4" required></textarea></div>'
+            . '<label class="inline-check"><input type="checkbox" name="pinned" value="1"> Pin to top of home terminal</label>'
+            . '<div><button type="submit" class="btn">PACK NOTICE PNG</button></div>'
+            . '</form>'
+            . '</div>'
+            . '</div>'
+            . '<div class="terminal-box">'
+            . '<div class="box-title">++ VAULT PIXEL RECORDS ++</div>'
+            . '<div class="table-wrap"><table class="bbs-table">'
+            . '<thead><tr><th>COLLECTION</th><th>ID</th><th>TITLE</th><th>CARRIER PNG</th><th>ACTION</th></tr></thead>'
+            . '<tbody>' . $rows . '</tbody>'
+            . '</table></div>'
+            . '</div>'
+            . '</section>';
+    }
+
+    private static function studioRecordRow(string $collection, string $id, string $title, string $asset, int $bytes, string $csrf): string
+    {
+        return '<tr>'
+            . '<td><code>' . self::h($collection) . '</code></td>'
+            . '<td><code>' . self::h($id) . '</code></td>'
+            . '<td>' . self::h($title) . '</td>'
+            . '<td class="mono-dim">' . self::h($asset) . ' (' . $bytes . ' B)</td>'
+            . '<td><form method="post" action="/?action=studio_delete" class="inline-form">'
+            . '<input type="hidden" name="_csrf" value="' . $csrf . '">'
+            . '<input type="hidden" name="collection" value="' . self::h($collection) . '">'
+            . '<input type="hidden" name="id" value="' . self::h($id) . '">'
+            . '<button type="submit" class="btn btn-danger">DELETE</button>'
+            . '</form></td>'
+            . '</tr>';
     }
 
     /** @param ?array{fileSize: int, width: int, height: int, capacity: int, hasPayload: bool, decrypted: ?string, page: ?Page, decryptError: ?string} $result */
