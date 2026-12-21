@@ -23,6 +23,7 @@ $rest = array_slice($args, 1);
 try {
     $exitCode = match ($command) {
         'setup' => cmdSetup($rootDir, $flags),
+        'seal' => cmdSeal($rootDir, $flags),
         'keygen' => cmdKeygen($rootDir, $flags),
         'pack' => cmdPack($rootDir, $positionals, $flags),
         'build', 'db:seed' => cmdBuild($rootDir, $flags),
@@ -115,6 +116,27 @@ function cmdKeygen(string $rootDir, array $flags): int
     return 0;
 }
 
+function setEnvVar(string $rootDir, string $varName, string $value): void
+{
+    $envPath = $rootDir . '/.env';
+    if (!is_file($envPath)) {
+        $examplePath = $rootDir . '/.env.example';
+        $template = is_file($examplePath)
+            ? (string) file_get_contents($examplePath)
+            : "DARKY_SITE_NAME=\"DARKY // ONION NODE\"\nDARKY_KEY=\nDARKY_GATE=false\nDARKY_VAULT_DIR=vault\n";
+        file_put_contents($envPath, $template);
+    }
+
+    $content = (string) file_get_contents($envPath);
+    $pattern = '/^' . preg_quote($varName, '/') . '=.*$/m';
+    if (preg_match($pattern, $content) === 1) {
+        $updated = preg_replace($pattern, $varName . '=' . $value, $content);
+    } else {
+        $updated = rtrim($content, "\r\n") . "\n" . $varName . '=' . $value . "\n";
+    }
+    file_put_contents($envPath, $updated);
+}
+
 function cmdSetup(string $rootDir, array $flags): int
 {
     $envPath = $rootDir . '/.env';
@@ -133,7 +155,72 @@ function cmdSetup(string $rootDir, array $flags): int
         echo "Using existing DARKY_KEY from .env\n";
     }
 
-    return cmdBuild($rootDir, $flags, $config);
+    $exit = cmdBuild($rootDir, $flags, $config);
+    if ($exit !== 0) {
+        return $exit;
+    }
+
+    if (!empty($flags['gate']) || isset($flags['passphrase'])) {
+        return cmdSeal($rootDir, $flags);
+    }
+
+    return 0;
+}
+
+function cmdSeal(string $rootDir, array $flags): int
+{
+    $envPath = $rootDir . '/.env';
+    if (!is_file($envPath) && is_file($rootDir . '/.env.example')) {
+        copy($rootDir . '/.env.example', $envPath);
+    }
+
+    $config = Config::load($rootDir);
+    $vault = new Vault($config->vaultDir);
+    $passphrase = isset($flags['passphrase']) && is_string($flags['passphrase'])
+        ? $flags['passphrase']
+        : (string) (getenv('DARKY_PASSPHRASE') ?: '');
+
+    $key = resolveBinaryKey($config, $flags, false);
+    if ($key === null) {
+        if ($vault->hasAuthCarrier() && $passphrase !== '') {
+            $key = $vault->unlockWithPassphrase($passphrase);
+        } else {
+            $key = Crypto::generateKey();
+        }
+    }
+    $hexKey = Crypto::keyToHex($key);
+
+    // Pack all drafts if drafts/ still has files
+    if (is_dir($rootDir . '/drafts') && (glob($rootDir . '/drafts/*.md') ?: glob($rootDir . '/drafts/*.json'))) {
+        $flagsWithKey = $flags;
+        $flagsWithKey['key'] = $hexKey;
+        cmdBuild($rootDir, $flagsWithKey, $config);
+    }
+
+    if ($passphrase !== '') {
+        $carrierPath = isset($flags['carrier']) && is_string($flags['carrier'])
+            ? resolvePath($rootDir, $flags['carrier'])
+            : null;
+        $authRes = $vault->packAuthKey($key, $passphrase, $carrierPath);
+        echo sprintf(
+            "[auth]     sealed vault key -> auth.png (%dx%d px, Argon2id + XChaCha20-Poly1305)\n",
+            $authRes['width'],
+            $authRes['height']
+        );
+    }
+
+    setEnvVar($rootDir, 'DARKY_GATE', 'true');
+    setEnvVar($rootDir, 'DARKY_STUDIO', 'true');
+    setEnvVar($rootDir, 'DARKY_KEY', '');
+
+    if (!empty($flags['purge-drafts'])) {
+        $purged = $vault->purgePlaintextDrafts($rootDir . '/drafts');
+        echo "[purge]    removed {$purged} plaintext draft file(s) from drafts/\n";
+    }
+
+    echo "[seal]     DARKY_GATE=true, DARKY_KEY cleared from .env (zero key on disk).\n";
+    echo "[seal]     Backup hex key (store offline): {$hexKey}\n";
+    return 0;
 }
 
 function cmdPack(string $rootDir, array $positionals, array $flags): int
@@ -628,12 +715,18 @@ function cmdDoctor(string $rootDir, array $flags): int
     $vaultWritable = is_dir($config->vaultDir) && is_writable($config->vaultDir);
     $check('Vault directory', $vaultWritable, $config->vaultDir);
 
+    $vault = new Vault($config->vaultDir);
+    $check('Auth keyring', true, $vault->hasAuthCarrier() ? 'vault/auth.png present (Argon2id)' : 'not sealed (hex key mode)');
+
     $key = resolveBinaryKey($config, $flags, false);
+    if ($key === null && $vault->hasAuthCarrier() && isset($flags['password']) && is_string($flags['password'])) {
+        $key = $vault->unlockWithPassphrase($flags['password']);
+    }
+
     if ($key === null) {
-        $check('DARKY_KEY', $config->gateEnabled, $config->gateEnabled ? 'not set (gate mode enabled)' : 'missing in .env (run `composer setup`)');
+        $check('DARKY_KEY', $config->gateEnabled, $config->gateEnabled ? 'cleared on disk (zero-knowledge gate active)' : 'missing in .env (run `composer setup`)');
     } else {
         $check('DARKY_KEY', true, 'valid 32-byte hex key');
-        $vault = new Vault($config->vaultDir);
         try {
             $id = $vault->loadIdentity($key);
             $pages = $vault->loadAll($key);
@@ -669,8 +762,10 @@ Usage:
   php bin/darky <command> [options]
 
 Commands:
-  setup                          Create .env, generate DARKY_KEY, and seed all pixel collections
-  doctor                         Verify PHP extensions, vault permissions, key, and PNG decryption
+  setup [--gate] [--passphrase=] Create .env, generate DARKY_KEY, and seed all pixel collections
+  seal [--passphrase=] [--purge-drafts] [--opaque]
+                                 Pack drafts, seal Argon2id auth.png, enable gate, clear DARKY_KEY
+  doctor [--password=...]        Verify PHP extensions, vault permissions, key, and PNG decryption
   keygen [--write]               Generate a 64-char hex XChaCha20-Poly1305 key
   pack <draft> [options]         Encrypt and embed a .md, .json, or identity/listings/notices JSON
        --out=<path.png>          Custom output PNG path (defaults to vault/pages/<order>-<slug>.png)

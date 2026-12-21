@@ -37,6 +37,7 @@
   },
   "scripts": {
     "setup": "php bin/darky setup",
+    "seal": "php bin/darky seal",
     "doctor": "php bin/darky doctor",
     "serve": "php -S 127.0.0.1:8080 -t public public/router.php",
     "test": "phpunit"
