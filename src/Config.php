@@ -18,6 +18,8 @@ final class Config
         public readonly bool $showCarriers,
         public readonly bool $allowDrops = true,
         public readonly int $maxDrops = 100,
+        public readonly bool $studioEnabled = true,
+        public readonly int $sessionTtl = 1800,
     ) {}
 
     public static function load(string $rootDir): self
@@ -55,6 +57,8 @@ final class Config
             showCarriers: self::toBool($get('DARKY_SHOW_CARRIERS', 'true')),
             allowDrops: self::toBool($get('DARKY_ALLOW_DROPS', 'true')),
             maxDrops: max(1, (int) $get('DARKY_MAX_DROPS', '100')),
+            studioEnabled: self::toBool($get('DARKY_STUDIO', 'true')),
+            sessionTtl: max(60, (int) $get('DARKY_SESSION_TTL', '1800')),
         );
     }
 

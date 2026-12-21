@@ -9,6 +9,7 @@ use Darky\Models\Listing;
 use Darky\Models\Notice;
 use Darky\Models\Page;
 use Darky\Models\SiteIdentity;
+use Pillow\Crypto;
 use Pillow\Steganography;
 
 final class Vault
@@ -48,6 +49,85 @@ final class Vault
     public function identityPath(): string
     {
         return $this->vaultDir . '/identity.png';
+    }
+
+    public function authPath(): string
+    {
+        return $this->vaultDir . '/auth.png';
+    }
+
+    public function hasAuthCarrier(): bool
+    {
+        return is_file($this->authPath()) && is_readable($this->authPath());
+    }
+
+    /**
+     * Seals the 32-byte vault key inside vault/auth.png using Argon2id + XChaCha20-Poly1305.
+     *
+     * @return array{path: string, width: int, height: int, capacity: int}
+     */
+    public function packAuthKey(
+        string $binaryKey,
+        string $passphrase,
+        ?string $carrierImagePath = null,
+        string $style = 'matrix',
+    ): array {
+        if (strlen($passphrase) < 8) {
+            throw new \InvalidArgumentException('Passphrase must be at least 8 characters long.');
+        }
+        $hexKey = Crypto::keyToHex($binaryKey);
+        $envelope = json_encode(['kind' => 'auth', 'version' => 1, 'key' => $hexKey], JSON_THROW_ON_ERROR);
+
+        if ($carrierImagePath !== null) {
+            $carrier = Steganography::open($carrierImagePath)->fitCapacity(strlen($envelope) + 32);
+        } else {
+            $pngBytes = CarrierGenerator::generatePngBytes(strlen($envelope) + 32, $style);
+            $carrier = Steganography::fromString($pngBytes);
+        }
+
+        $this->ensureDir($this->vaultDir);
+        $carrier->encryptWithPassword($envelope, $passphrase)->save($this->authPath());
+
+        return [
+            'path' => $this->authPath(),
+            'width' => $carrier->width(),
+            'height' => $carrier->height(),
+            'capacity' => $carrier->capacity(),
+        ];
+    }
+
+    /**
+     * Unlocks the 32-byte binary vault key from vault/auth.png using the operator passphrase.
+     */
+    public function unlockWithPassphrase(string $passphrase): string
+    {
+        if (!$this->hasAuthCarrier()) {
+            throw new \RuntimeException('No auth.png keyring found in vault.');
+        }
+        $carrier = Steganography::open($this->authPath());
+        $plaintext = $carrier->decryptWithPassword($passphrase);
+        $decoded = json_decode($plaintext, true);
+        if (!is_array($decoded) || ($decoded['kind'] ?? '') !== 'auth' || !is_string($decoded['key'] ?? null)) {
+            throw new \RuntimeException('Invalid auth.png payload.');
+        }
+        return Crypto::keyFromHex($decoded['key']);
+    }
+
+    /**
+     * Deletes plaintext .md and .json files inside $draftsDir while preserving .gitkeep.
+     */
+    public function purgePlaintextDrafts(string $draftsDir): int
+    {
+        if (!is_dir($draftsDir)) {
+            return 0;
+        }
+        $deleted = 0;
+        foreach (array_merge(glob($draftsDir . '/*.md') ?: [], glob($draftsDir . '/*.json') ?: []) as $file) {
+            if (is_file($file) && @unlink($file)) {
+                $deleted++;
+            }
+        }
+        return $deleted;
     }
 
     /**
@@ -294,9 +374,14 @@ final class Vault
      */
     public function listPngPaths(): array
     {
+        $topLevel = array_filter(
+            $this->globPngs($this->vaultDir),
+            static fn (string $path): bool => !in_array(basename($path), ['auth.png', 'identity.png'], true)
+        );
+
         return array_values(array_unique(array_merge(
             $this->globPngs($this->pagesDir()),
-            $this->globPngs($this->vaultDir)
+            $topLevel
         )));
     }
 
@@ -313,8 +398,11 @@ final class Vault
             $seenSlugs[$p->slug] = true;
         }
 
-        // Backward-compatibility: also scan top-level vault/*.png
+        // Backward-compatibility: also scan top-level vault/*.png (excluding system carriers)
         foreach ($this->globPngs($this->vaultDir) as $path) {
+            if (in_array(basename($path), ['auth.png', 'identity.png'], true)) {
+                continue;
+            }
             $carrier = Steganography::open($path);
             if (!$carrier->hasPayload()) {
                 continue;
