@@ -11,10 +11,10 @@ powered by [pillow-php](https://github.com/apreezofficial/pillow-php).
 - a terminal-inspired website interface with zero javascript and no external assets.
 - an image-backed database with collections, models and a fluent query api.
 - starter models for pages, directory listings, announcements, site identity and bulletin board messages.
-- authenticated encryption using XChaCha20-Poly1305.
-- an optional key-based access gate.
-- a command-line toolkit for managing content and inspecting image carriers.
-- a sample tor configuration and a phpunit test suite.
+- authenticated encryption using XChaCha20-Poly1305 and Argon2id passphrase keyrings (`vault/auth.png`).
+- an optional zero-knowledge access gate with rate limiting, idle session timeout, and an authenticated plug-and-play pixel studio (`/?studio=1`).
+- a command-line toolkit (`bin/darky`) for sealing vaults, purging plaintext drafts, scaffolding models, and inspecting image carriers.
+- sample tor, nginx, and apache configurations plus a phpunit test suite.
 
 ## how it works
 
@@ -37,6 +37,14 @@ composer serve
 ```
 
 open `http://127.0.0.1:8080` to explore the local starter site.
+
+to seal the vault so no encryption key or plaintext drafts sit on disk (only encrypted `.png` images in `vault/`):
+
+```sh
+php bin/darky seal --passphrase="your-strong-passphrase" --purge-drafts --opaque
+```
+
+once sealed, visitors see only the access gate until an authenticated operator unlocks the node with the passphrase (via `vault/auth.png`) or 64-char hex key, unlocking the site and the plug-and-play studio (`/?studio=1`).
 
 ## project structure
 
