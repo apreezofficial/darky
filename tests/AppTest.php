@@ -279,6 +279,118 @@ final class AppTest extends TestCase
         $this->assertStringContainsString('inspector-passphrase-ok', $res->body);
     }
 
+    public function testPassphraseGateRateLimitingTtlAndStudioWorkflow(): void
+    {
+        $vault = new Vault($this->vaultDir);
+        $vault->packAuthKey($this->binaryKey, 'operator-secret-phrase');
+
+        $rlDir = $this->tempDir . '/ratelimit';
+        $limiter = new \Darky\Http\RateLimiter($rlDir, maxAttempts: 2, lockoutSeconds: 60);
+
+        $config = new Config(
+            rootDir: $this->tempDir,
+            siteName: 'SEALED DARKY',
+            tagline: 'Tagline',
+            onionAddress: 'sealed.onion',
+            keyHex: '',
+            gateEnabled: true,
+            vaultDir: $this->vaultDir,
+            showCarriers: true,
+            studioEnabled: true,
+            sessionTtl: 60,
+        );
+
+        $app = new App($config, $vault, $limiter);
+        $session = [];
+        $app->handle('GET', '/', session: $session, clientId: 'client-1');
+        $csrf = $session['_csrf'];
+
+        // 2 failed unlock attempts trigger rate-limit lockout (429 on 3rd)
+        $fail1 = $app->handle('POST', '/', query: ['action' => 'unlock'], post: ['_csrf' => $csrf, 'key' => 'wrong-1'], session: $session, clientId: 'client-1');
+        $this->assertSame(403, $fail1->status);
+        $fail2 = $app->handle('POST', '/', query: ['action' => 'unlock'], post: ['_csrf' => $csrf, 'key' => 'wrong-2'], session: $session, clientId: 'client-1');
+        $this->assertSame(403, $fail2->status);
+        $lockedOut = $app->handle('POST', '/', query: ['action' => 'unlock'], post: ['_csrf' => $csrf, 'key' => 'operator-secret-phrase'], session: $session, clientId: 'client-1');
+        $this->assertSame(429, $lockedOut->status);
+
+        // Fresh client unlocks cleanly with Argon2id passphrase
+        $unlock = $app->handle('POST', '/', query: ['action' => 'unlock'], post: ['_csrf' => $csrf, 'key' => 'operator-secret-phrase'], session: $session, clientId: 'client-2');
+        $this->assertSame(303, $unlock->status);
+        $this->assertSame($this->hexKey, $session['darky_key']);
+
+        // Studio accessible only when authenticated in gate mode
+        $studioGet = $app->handle('GET', '/', query: ['studio' => '1'], session: $session, clientId: 'client-2');
+        $this->assertSame(200, $studioGet->status);
+        $this->assertStringContainsString('AUTHENTICATED PIXEL STUDIO', $studioGet->body);
+
+        // Publish page, listing, and notice via Studio
+        $pubPage = $app->handle(
+            'POST',
+            '/',
+            query: ['action' => 'studio_page'],
+            post: ['_csrf' => $csrf, 'title' => 'Studio Dispatch', 'summary' => 'From studio', 'tags' => 'plug,play', 'body' => '# Live from pixels'],
+            session: $session,
+            clientId: 'client-2',
+        );
+        $this->assertSame(303, $pubPage->status);
+        $this->assertNotNull($vault->findBySlug('studio-dispatch', $this->binaryKey));
+
+        $pubListing = $app->handle(
+            'POST',
+            '/',
+            query: ['action' => 'studio_listing'],
+            post: ['_csrf' => $csrf, 'title' => 'Studio Service', 'category' => 'tools', 'onion_url' => 'tools.onion', 'summary' => 'Tool listing'],
+            session: $session,
+            clientId: 'client-2',
+        );
+        $this->assertSame(303, $pubListing->status);
+
+        $pubNotice = $app->handle(
+            'POST',
+            '/',
+            query: ['action' => 'studio_notice'],
+            post: ['_csrf' => $csrf, 'title' => 'Studio Alert', 'severity' => 'ALERT', 'body' => 'Heads up', 'pinned' => '1'],
+            session: $session,
+            clientId: 'client-2',
+        );
+        $this->assertSame(303, $pubNotice->status);
+
+        // Delete the created page via Studio
+        $delPage = $app->handle(
+            'POST',
+            '/',
+            query: ['action' => 'studio_delete'],
+            post: ['_csrf' => $csrf, 'collection' => 'pages', 'id' => 'studio-dispatch'],
+            session: $session,
+            clientId: 'client-2',
+        );
+        $this->assertSame(303, $delPage->status);
+        $this->assertNull($vault->findBySlug('studio-dispatch', $this->binaryKey));
+
+        // Idle session timeout auto-locks vault
+        $session['darky_last_seen'] = time() - 3600;
+        $timedOut = $app->handle('GET', '/', session: $session, clientId: 'client-2');
+        $this->assertSame(200, $timedOut->status);
+        $this->assertArrayNotHasKey('darky_key', $session);
+        $this->assertStringContainsString('Session timed out', $timedOut->body);
+
+        // Ungated server mode must forbid Studio
+        $ungatedApp = new App(new Config(
+            rootDir: $this->tempDir,
+            siteName: 'PUBLIC DARKY',
+            tagline: 'Tagline',
+            onionAddress: 'public.onion',
+            keyHex: $this->hexKey,
+            gateEnabled: false,
+            vaultDir: $this->vaultDir,
+            showCarriers: true,
+            studioEnabled: true,
+        ), $vault);
+        $ungatedSession = [];
+        $forbiddenStudio = $ungatedApp->handle('GET', '/', query: ['studio' => '1'], session: $ungatedSession);
+        $this->assertSame(403, $forbiddenStudio->status);
+    }
+
     private function removeDir(string $dir): void
     {
         if (!is_dir($dir)) {

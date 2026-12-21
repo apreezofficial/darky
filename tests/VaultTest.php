@@ -191,6 +191,31 @@ MD);
         $this->assertNull($inspected['decryptError']);
     }
 
+    public function testAuthKeyringRoundTripAndPurgeDrafts(): void
+    {
+        $key = Crypto::generateKey();
+        $vault = new Vault($this->tempDir);
+
+        $auth = $vault->packAuthKey($key, 'strong-operator-passphrase');
+        $this->assertFileExists($auth['path']);
+        $this->assertTrue($vault->hasAuthCarrier());
+
+        $recovered = $vault->unlockWithPassphrase('strong-operator-passphrase');
+        $this->assertSame($key, $recovered);
+
+        $drafts = $this->tempDir . '/drafts';
+        mkdir($drafts, 0755, true);
+        file_put_contents($drafts . '/.gitkeep', '');
+        file_put_contents($drafts . '/01-test.md', '# secret');
+        file_put_contents($drafts . '/identity.json', '{}');
+
+        $purged = $vault->purgePlaintextDrafts($drafts);
+        $this->assertSame(2, $purged);
+        $this->assertFileExists($drafts . '/.gitkeep');
+        $this->assertFileDoesNotExist($drafts . '/01-test.md');
+        $this->assertFileDoesNotExist($drafts . '/identity.json');
+    }
+
     private function removeDir(string $dir): void
     {
         if (!is_dir($dir)) {
