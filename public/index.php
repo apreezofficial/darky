@@ -5,7 +5,9 @@ require __DIR__ . '/../vendor/autoload.php';
 
 use Darky\Config;
 use Darky\Http\App;
+use Darky\Http\SessionKeyBox;
 use Darky\Vault;
+use Pillow\Crypto;
 
 $rootDir = dirname(__DIR__);
 $config = Config::load($rootDir);
@@ -28,7 +30,9 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-$session = $_SESSION;
+$cookieSecret = $_COOKIE[SessionKeyBox::COOKIE] ?? '';
+$cookieSecret = is_string($cookieSecret) ? $cookieSecret : '';
+$session = SessionKeyBox::open($_SESSION, $cookieSecret);
 $uriPath = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
 $path = is_string($uriPath) && $uriPath !== '' ? $uriPath : '/';
 $clientId = (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
@@ -45,6 +49,17 @@ $response = $app->handle(
 
 $shouldRegenerate = !empty($session['_regenerate']);
 unset($session['_regenerate']);
+
+// The session file only ever holds the encrypted key; its secret goes to the browser.
+if (isset($session['darky_key'])) {
+    if ($shouldRegenerate || !SessionKeyBox::isValidSecret($cookieSecret)) {
+        $cookieSecret = Crypto::keyToHex(Crypto::generateKey());
+        setcookie(SessionKeyBox::COOKIE, $cookieSecret, ['path' => '/', 'httponly' => true, 'samesite' => 'Strict']);
+    }
+    $session = SessionKeyBox::seal($session, $cookieSecret);
+} elseif ($cookieSecret !== '') {
+    setcookie(SessionKeyBox::COOKIE, '', ['expires' => 1, 'path' => '/', 'httponly' => true, 'samesite' => 'Strict']);
+}
 $_SESSION = $session;
 
 if ($shouldRegenerate && session_status() === PHP_SESSION_ACTIVE) {
