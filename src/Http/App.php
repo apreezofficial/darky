@@ -480,10 +480,10 @@ final class App
 
         try {
             if ($action === 'studio_page') {
-                $title = substr(trim((string) ($post['title'] ?? '')), 0, 120);
+                $title = self::clip(trim((string) ($post['title'] ?? '')), 120);
                 $rawSlug = trim((string) ($post['slug'] ?? ''));
                 $slug = Page::sanitizeSlug($rawSlug !== '' ? $rawSlug : $title);
-                $summary = substr(trim((string) ($post['summary'] ?? '')), 0, 240);
+                $summary = self::clip(trim((string) ($post['summary'] ?? '')), 240);
                 $style = (string) ($post['style'] ?? 'obsidian');
                 $opaque = !empty($post['opaque']);
                 $body = (string) ($post['body'] ?? '');
@@ -531,11 +531,11 @@ final class App
             }
 
             if ($action === 'studio_listing') {
-                $title = substr(trim((string) ($post['title'] ?? '')), 0, 100);
-                $category = strtolower(substr(trim((string) ($post['category'] ?? 'service')), 0, 40)) ?: 'service';
-                $onion = substr(trim((string) ($post['onion_url'] ?? '')), 0, 120);
-                $status = strtoupper(substr(trim((string) ($post['status'] ?? 'ONLINE')), 0, 20)) ?: 'ONLINE';
-                $summary = substr(trim((string) ($post['summary'] ?? '')), 0, 300);
+                $title = self::clip(trim((string) ($post['title'] ?? '')), 100);
+                $category = strtolower(self::clip(trim((string) ($post['category'] ?? 'service')), 40)) ?: 'service';
+                $onion = self::clip(trim((string) ($post['onion_url'] ?? '')), 120);
+                $status = strtoupper(self::clip(trim((string) ($post['status'] ?? 'ONLINE')), 20)) ?: 'ONLINE';
+                $summary = self::clip(trim((string) ($post['summary'] ?? '')), 300);
                 if ($title === '' || $onion === '' || $summary === '') {
                     throw new \InvalidArgumentException('Title, onion URL, and summary are required.');
                 }
@@ -553,9 +553,9 @@ final class App
             }
 
             if ($action === 'studio_notice') {
-                $title = substr(trim((string) ($post['title'] ?? '')), 0, 100);
+                $title = self::clip(trim((string) ($post['title'] ?? '')), 100);
                 $severity = (string) ($post['severity'] ?? 'INFO');
-                $body = substr(trim((string) ($post['body'] ?? '')), 0, 1000);
+                $body = self::clip(trim((string) ($post['body'] ?? '')), 1000);
                 $pinned = !empty($post['pinned']);
                 if ($title === '' || $body === '') {
                     throw new \InvalidArgumentException('Notice title and message are required.');
@@ -658,9 +658,9 @@ final class App
             );
         }
 
-        $handle = substr(trim((string) ($post['handle'] ?? 'anon')), 0, 32);
-        $subject = substr(trim((string) ($post['subject'] ?? '')), 0, 120);
-        $message = substr(trim((string) ($post['message'] ?? '')), 0, 4000);
+        $handle = self::clip(trim((string) ($post['handle'] ?? 'anon')), 32);
+        $subject = self::clip(trim((string) ($post['subject'] ?? '')), 120);
+        $message = self::clip(trim((string) ($post['message'] ?? '')), 4000);
         $isPrivate = ((string) ($post['visibility'] ?? 'board')) === 'private';
 
         if ($subject === '' || $message === '') {
@@ -844,6 +844,18 @@ final class App
         ]);
 
         return new Response($status, SecurityHeaders::defaults('text/html; charset=utf-8'), $html);
+    }
+
+    /** Cuts to at most $bytes bytes without splitting a multi-byte character. */
+    private static function clip(string $value, int $bytes): string
+    {
+        if (strlen($value) <= $bytes) {
+            return $value;
+        }
+        while ($bytes > 0 && (ord($value[$bytes]) & 0xC0) === 0x80) {
+            $bytes--;
+        }
+        return substr($value, 0, $bytes);
     }
 
     private function redirect(string $location): Response
