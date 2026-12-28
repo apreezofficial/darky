@@ -68,7 +68,12 @@ final class PixelDatabase
         if (!is_file($path)) {
             return null;
         }
-        $carrier = Steganography::open($path);
+        try {
+            $carrier = Steganography::open($path);
+        } catch (\RuntimeException) {
+            PixelQuery::warnSkipped($path);
+            return null;
+        }
         if (!$carrier->hasPayload()) {
             return null;
         }

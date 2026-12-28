@@ -745,6 +745,11 @@ function cmdDoctor(string $rootDir, array $flags): int
                     count($drops)
                 )
             );
+            $unreadable = $id === null && is_file($vault->identityPath()) ? 1 : 0;
+            foreach ($vault->db($key)->stats() as $row) {
+                $unreadable += $row['files'] - $row['records'];
+            }
+            $check('Damaged carriers', $unreadable === 0, $unreadable === 0 ? 'none' : "{$unreadable} unreadable PNG(s), restore from backup");
         } catch (\Throwable $e) {
             $check('Pixel integrity', false, $e->getMessage());
         }
