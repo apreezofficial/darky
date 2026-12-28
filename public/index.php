@@ -5,6 +5,7 @@ require __DIR__ . '/../vendor/autoload.php';
 
 use Darky\Config;
 use Darky\Http\App;
+use Darky\Http\RateLimiter;
 use Darky\Http\SessionKeyBox;
 use Darky\Vault;
 use Pillow\Crypto;
@@ -12,7 +13,8 @@ use Pillow\Crypto;
 $rootDir = dirname(__DIR__);
 $config = Config::load($rootDir);
 $vault = new Vault($config->vaultDir);
-$app = new App($config, $vault);
+$rateLimiter = new RateLimiter(sys_get_temp_dir());
+$app = new App($config, $vault, $rateLimiter);
 
 @header_remove('X-Powered-By');
 
@@ -35,7 +37,11 @@ $cookieSecret = is_string($cookieSecret) ? $cookieSecret : '';
 $session = SessionKeyBox::open($_SESSION, $cookieSecret);
 $uriPath = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
 $path = is_string($uriPath) && $uriPath !== '' ? $uriPath : '/';
-$clientId = (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+$deviceToken = $_COOKIE['darky_dev'] ?? '';
+$isTrustedDevice = is_string($deviceToken) && $rateLimiter->isTrustedDevice($deviceToken);
+$clientId = $isTrustedDevice
+    ? 'device:' . $deviceToken
+    : (string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
 
 $response = $app->handle(
     method: (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'),
@@ -57,6 +63,9 @@ if (isset($session['darky_key'])) {
         setcookie(SessionKeyBox::COOKIE, $cookieSecret, ['path' => '/', 'httponly' => true, 'samesite' => 'Strict']);
     }
     $session = SessionKeyBox::seal($session, $cookieSecret);
+    if ($shouldRegenerate && !$isTrustedDevice) {
+        setcookie('darky_dev', $rateLimiter->trustDevice(), ['expires' => time() + 30 * 86400, 'path' => '/', 'httponly' => true, 'samesite' => 'Strict']);
+    }
 } elseif ($cookieSecret !== '') {
     setcookie(SessionKeyBox::COOKIE, '', ['expires' => 1, 'path' => '/', 'httponly' => true, 'samesite' => 'Strict']);
 }

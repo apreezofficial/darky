@@ -54,6 +54,30 @@ final class RateLimiter
         }
     }
 
+    /**
+     * Remembers a browser that has unlocked the vault, so other visitors sharing its IP
+     * (everyone, behind Tor) cannot lock it out.
+     */
+    public function trustDevice(): string
+    {
+        $token = bin2hex(random_bytes(32));
+        if (!is_dir($this->storageDir)) {
+            @mkdir($this->storageDir, 0700, true);
+        }
+        @touch($this->devicePath($token));
+        return $token;
+    }
+
+    public function isTrustedDevice(string $token): bool
+    {
+        return preg_match('/^[0-9a-f]{64}$/', $token) === 1 && is_file($this->devicePath($token));
+    }
+
+    private function devicePath(string $token): string
+    {
+        return rtrim($this->storageDir, '/') . '/darky-device-' . hash('sha256', $token);
+    }
+
     /** @return array{attempts: int, first_at: int, locked_until: int} */
     private function readState(string $bucketKey): array
     {
