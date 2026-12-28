@@ -35,6 +35,21 @@ MD;
         $this->assertStringContainsString('&lt;ok&gt;', $html);
     }
 
+    public function testBareMarkersDoNotStallTheParser(): void
+    {
+        foreach (['# ', '- ', '* ', '1. '] as $marker) {
+            $html = Markdown::render("before\n{$marker}\nafter");
+            $this->assertStringContainsString('before', $html);
+            $this->assertStringContainsString('after', $html);
+        }
+    }
+
+    public function testCodeFenceWithExtraInfoStillRendersAsCode(): void
+    {
+        $html = Markdown::render("```php title\n\$a = 1;\n```\n\nafter");
+        $this->assertSame("<pre><code class=\"language-php\">\$a = 1;</code></pre>\n<p>after</p>", $html);
+    }
+
     public function testEscapesRawHtmlAndBlocksJavascriptLinks(): void
     {
         $md = "<script>alert(1)</script>\n\n[Click](javascript:alert(1)) and [Safe](/?p=welcome)";
