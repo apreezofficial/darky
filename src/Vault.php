@@ -113,6 +113,30 @@ final class Vault
         return Crypto::keyFromHex($decoded['key']);
     }
 
+    /** True when the vault holds any encrypted carrier besides auth.png. */
+    public function hasRecords(): bool
+    {
+        return is_file($this->identityPath())
+            || $this->listPngPaths() !== []
+            || $this->globPngs($this->listingsDir()) !== []
+            || $this->globPngs($this->noticesDir()) !== []
+            || $this->listDropPngPaths() !== [];
+    }
+
+    /** Fails before anything is written if $binaryKey does not open the existing records. */
+    public function assertKeyMatches(string $binaryKey): void
+    {
+        try {
+            $this->loadIdentity($binaryKey);
+            $this->loadAll($binaryKey);
+            $this->loadListings($binaryKey);
+            $this->loadNotices($binaryKey);
+            $this->loadDrops($binaryKey, includePrivate: true);
+        } catch (\RuntimeException $e) {
+            throw new \RuntimeException('This key does not open the existing vault. Nothing was changed.', 0, $e);
+        }
+    }
+
     /**
      * Deletes plaintext .md and .json files inside $draftsDir while preserving .gitkeep.
      */
