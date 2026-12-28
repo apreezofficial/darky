@@ -22,7 +22,7 @@ final class Markdown
             }
 
             // Fenced code blocks
-            if (preg_match('/^```([a-zA-Z0-9_-]*)\s*$/', $line, $m)) {
+            if (preg_match('/^```([a-zA-Z0-9_-]*)[^`]*$/', $line, $m)) {
                 $lang = $m[1] !== '' ? ' class="language-' . self::esc($m[1]) . '"' : '';
                 $codeLines = [];
                 $i++;
@@ -83,8 +83,9 @@ final class Markdown
                 continue;
             }
 
-            // Paragraph
-            $paraLines = [];
+            // Paragraph. Always takes the current line, so a bare marker like "- " cannot stall the loop.
+            $paraLines = [self::inline(trim($line))];
+            $i++;
             while (
                 $i < $count &&
                 trim($lines[$i]) !== '' &&
