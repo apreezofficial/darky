@@ -398,12 +398,16 @@ final class App
         $dropPaths = $this->vault->listDropPngPaths();
         $hasAuth = $this->vault->hasAuthCarrier();
 
-        $retryAfter = $this->rateLimiter->check($clientId);
+        $secret = trim((string) ($post['key'] ?? ''));
+        // A full 256-bit key cannot be guessed, so it always works, even during a lockout.
+        $isHexKey = preg_match('/^[0-9a-fA-F]{64}$/', $secret) === 1;
+
+        $retryAfter = $isHexKey ? null : $this->rateLimiter->check($clientId);
         if ($retryAfter !== null) {
             return $this->htmlResponse(
                 429,
                 'Rate Limited',
-                View::gate(count($pngPaths), count($dropPaths), $hasAuth, "Too many failed unlock attempts. Try again in {$retryAfter}s.", $csrfToken),
+                View::gate(count($pngPaths), count($dropPaths), $hasAuth, "Too many failed unlock attempts. Try again in {$retryAfter}s, or use your 64-character backup key.", $csrfToken),
                 $csrfToken,
                 $session,
                 null,
@@ -411,10 +415,8 @@ final class App
             );
         }
 
-        $secret = trim((string) ($post['key'] ?? ''));
-
         try {
-            if (preg_match('/^[0-9a-fA-F]{64}$/', $secret) === 1) {
+            if ($isHexKey) {
                 $binaryKey = Crypto::keyFromHex($secret);
             } elseif ($hasAuth && $secret !== '') {
                 $binaryKey = $this->vault->unlockWithPassphrase($secret);
@@ -432,7 +434,7 @@ final class App
             $this->vault->loadNotices($binaryKey);
             $this->vault->loadDrops($binaryKey, includePrivate: true);
         } catch (\Throwable $e) {
-            $lockedOut = $this->rateLimiter->recordFailure($clientId);
+            $lockedOut = $isHexKey ? null : $this->rateLimiter->recordFailure($clientId);
             $msg = $lockedOut !== null
                 ? "Too many failed attempts. Locked for {$lockedOut}s."
                 : $e->getMessage();
