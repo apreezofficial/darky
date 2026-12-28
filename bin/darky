@@ -147,6 +147,13 @@ function cmdSetup(string $rootDir, array $flags): int
 
     $config = Config::load($rootDir);
     if (!$config->hasServerKey() || !empty($flags['force'])) {
+        $vault = new Vault($config->vaultDir);
+        if ($vault->hasRecords()) {
+            if (empty($flags['force']) && $vault->hasAuthCarrier() && isset($flags['passphrase'])) {
+                return cmdSeal($rootDir, $flags);
+            }
+            throw new \RuntimeException('This vault already has records, and a new key could not open them. Use `php bin/darky seal --passphrase=...` (or --key=...) to repack drafts, or empty the vault directory to start over.');
+        }
         $hex = Crypto::keyToHex(Crypto::generateKey());
         writeEnvKey($rootDir, $hex);
         echo "Generated fresh DARKY_KEY in .env: {$hex}\n";
@@ -184,10 +191,13 @@ function cmdSeal(string $rootDir, array $flags): int
     if ($key === null) {
         if ($vault->hasAuthCarrier() && $passphrase !== '') {
             $key = $vault->unlockWithPassphrase($passphrase);
+        } elseif ($vault->hasRecords()) {
+            throw new \RuntimeException('This vault is already sealed. Pass its --passphrase=... or --key=...');
         } else {
             $key = Crypto::generateKey();
         }
     }
+    $vault->assertKeyMatches($key);
     $hexKey = Crypto::keyToHex($key);
 
     // Pack all drafts if drafts/ still has files
@@ -246,6 +256,9 @@ function cmdPack(string $rootDir, array $positionals, array $flags): int
     $opaque = !empty($flags['opaque']);
 
     $vault = new Vault($config->vaultDir);
+    if ($outPath === null) {
+        $vault->assertKeyMatches($key);
+    }
 
     if (basename($draftPath) === 'identity.json') {
         $identity = SiteIdentity::fromJsonFile($draftPath);
@@ -323,6 +336,7 @@ function cmdBuild(string $rootDir, array $flags, ?Config $config = null): int
     }
 
     $vault = new Vault($config->vaultDir);
+    $vault->assertKeyMatches($key);
     $db = $vault->db($key);
     $opaque = !empty($flags['opaque']);
     $defaultStyle = isset($flags['style']) && is_string($flags['style']) ? $flags['style'] : null;
