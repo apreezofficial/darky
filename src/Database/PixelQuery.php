@@ -48,14 +48,30 @@ final class PixelQuery
     public function all(): array
     {
         $records = [];
+        $decryptedCount = 0;
+        $authError = null;
+        $rejected = [];
         $expectedCollection = ($this->modelClass)::collection();
 
         foreach ($this->rawFiles() as $path) {
-            $carrier = Steganography::open($path);
-            if (!$carrier->hasPayload()) {
+            try {
+                $carrier = Steganography::open($path);
+            } catch (\RuntimeException) {
+                self::warnSkipped($path);
                 continue;
             }
-            $plaintext = $carrier->decrypt($this->binaryKey);
+            if (!$carrier->hasPayload()) {
+                self::warnSkipped($path);
+                continue;
+            }
+            try {
+                $plaintext = $carrier->decrypt($this->binaryKey);
+            } catch (\RuntimeException $e) {
+                $authError ??= $e;
+                $rejected[] = $path;
+                continue;
+            }
+            $decryptedCount++;
             $decoded = json_decode($plaintext, true);
             if (!is_array($decoded)) {
                 continue;
@@ -76,7 +92,18 @@ final class PixelQuery
             ));
         }
 
+        // Nothing decrypted: the key is wrong, not the files.
+        if ($authError !== null && $decryptedCount === 0) {
+            throw $authError;
+        }
+        array_map(self::warnSkipped(...), $rejected);
+
         return $records;
+    }
+
+    public static function warnSkipped(string $path): void
+    {
+        error_log('[darky] skipped unreadable carrier: ' . basename($path));
     }
 
     /** @return ?T */

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Darky;
 
 use Darky\Database\PixelDatabase;
+use Darky\Database\PixelQuery;
 use Darky\Models\Drop;
 use Darky\Models\Listing;
 use Darky\Models\Notice;
@@ -403,7 +404,12 @@ final class Vault
             if (in_array(basename($path), ['auth.png', 'identity.png'], true)) {
                 continue;
             }
-            $carrier = Steganography::open($path);
+            try {
+                $carrier = Steganography::open($path);
+            } catch (\RuntimeException) {
+                PixelQuery::warnSkipped($path);
+                continue;
+            }
             if (!$carrier->hasPayload()) {
                 continue;
             }
