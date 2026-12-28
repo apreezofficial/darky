@@ -15,6 +15,9 @@ final class App
 {
     private const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
+    /** Decoded images cost about 4 bytes per pixel, however small the file is. */
+    private const MAX_IMAGE_PIXELS = 16_000_000;
+
     private readonly RateLimiter $rateLimiter;
 
     public function __construct(
@@ -514,6 +517,7 @@ final class App
                     if ($tmp === '' || !is_file($tmp)) {
                         throw new \RuntimeException('Uploaded carrier could not be read.');
                     }
+                    self::assertImageDimensions($tmp);
                     $carrierPath = $tmp;
                 }
 
@@ -742,6 +746,7 @@ final class App
         }
 
         try {
+            self::assertImageDimensions($tmpName);
             $binaryKey = null;
             $password = null;
             if ($keyInput !== '') {
@@ -856,6 +861,17 @@ final class App
             $bytes--;
         }
         return substr($value, 0, $bytes);
+    }
+
+    private static function assertImageDimensions(string $path): void
+    {
+        $info = @getimagesize($path);
+        if ($info === false) {
+            throw new \RuntimeException('Unable to open image.');
+        }
+        if ($info[0] * $info[1] > self::MAX_IMAGE_PIXELS) {
+            throw new \RuntimeException('Image is too large. The limit is 16 megapixels.');
+        }
     }
 
     private function redirect(string $location): Response
